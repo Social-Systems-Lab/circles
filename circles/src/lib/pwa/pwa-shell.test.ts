@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveSafeNotificationUrl } from "./notification-click-url";
-import { getInstallGuidanceMode, isIosOrIpadOs, isStandaloneDisplayMode } from "./install-state";
+import {
+    getInstallGuidanceMode,
+    getMobileInstallBannerMode,
+    isAndroidDevice,
+    isIosOrIpadOs,
+    isMobileInstallBannerRouteAllowed,
+    isStandaloneDisplayMode,
+} from "./install-state";
 
 const appRoot = path.resolve(import.meta.dirname, "../../..");
 
@@ -141,5 +148,52 @@ describe("PWA install guidance helpers", () => {
             getInstallGuidanceMode({ isStandalone: false, hasDeferredPrompt: false, isIos: false, isSupported: false }),
             "unsupported",
         );
+    });
+
+    it("detects Android browsers and controls the mobile install banner visibility", () => {
+        assert.equal(
+            isAndroidDevice({
+                userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile",
+            }),
+            true,
+        );
+        assert.equal(isAndroidDevice({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)" }), false);
+        assert.equal(isAndroidDevice({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }), false);
+
+        assert.equal(isMobileInstallBannerRouteAllowed("/"), true);
+        assert.equal(isMobileInstallBannerRouteAllowed("/explore"), true);
+        assert.equal(isMobileInstallBannerRouteAllowed("/circles/demo/home"), true);
+        assert.equal(isMobileInstallBannerRouteAllowed("/login"), false);
+        assert.equal(isMobileInstallBannerRouteAllowed("/signup"), false);
+        assert.equal(isMobileInstallBannerRouteAllowed("/onboarding"), false);
+        assert.equal(isMobileInstallBannerRouteAllowed("/verify-email/abc"), false);
+        assert.equal(isMobileInstallBannerRouteAllowed("/chat"), false);
+        assert.equal(isMobileInstallBannerRouteAllowed("/chat/room123"), false);
+        assert.equal(isMobileInstallBannerRouteAllowed("/circles/demo/settings/subscription"), false);
+
+        const base = {
+            isAuthenticated: true,
+            isStandalone: false,
+            isDismissed: false,
+            isSupported: true,
+            isIos: false,
+            isAndroid: true,
+            hasDeferredPrompt: true,
+            pathname: "/explore",
+            isSidePanelOpen: false,
+        };
+
+        assert.equal(getMobileInstallBannerMode(base), "android_prompt");
+        assert.equal(
+            getMobileInstallBannerMode({ ...base, isAndroid: false, isIos: true, hasDeferredPrompt: false }),
+            "ios_manual",
+        );
+        assert.equal(getMobileInstallBannerMode({ ...base, isAuthenticated: false }), "hidden");
+        assert.equal(getMobileInstallBannerMode({ ...base, isStandalone: true }), "hidden");
+        assert.equal(getMobileInstallBannerMode({ ...base, isDismissed: true }), "hidden");
+        assert.equal(getMobileInstallBannerMode({ ...base, isSidePanelOpen: true }), "hidden");
+        assert.equal(getMobileInstallBannerMode({ ...base, pathname: "/chat/123" }), "hidden");
+        assert.equal(getMobileInstallBannerMode({ ...base, isAndroid: false, isIos: false }), "hidden");
+        assert.equal(getMobileInstallBannerMode({ ...base, hasDeferredPrompt: false }), "hidden");
     });
 });

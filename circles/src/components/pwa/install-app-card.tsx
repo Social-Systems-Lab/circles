@@ -6,8 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
     getInstallGuidanceMode,
+    isAndroidDevice,
     isIosOrIpadOs,
     isStandaloneDisplayMode,
+    PWA_INSTALL_DISMISS_EVENT,
     PWA_INSTALL_DISMISSED_KEY,
 } from "@/lib/pwa/install-state";
 import { usePwaInstallPrompt } from "./pwa-lifecycle";
@@ -17,6 +19,7 @@ export function InstallAppCard() {
     const [isMounted, setIsMounted] = useState(false);
     const [isStandalone, setIsStandalone] = useState(false);
     const [isIos, setIsIos] = useState(false);
+    const [isAndroid, setIsAndroid] = useState(false);
     const [isSupported, setIsSupported] = useState(true);
     const [isDismissed, setIsDismissed] = useState(false);
     const [isPrompting, setIsPrompting] = useState(false);
@@ -27,15 +30,24 @@ export function InstallAppCard() {
             return;
         }
 
+        const syncDismissed = () => {
+            try {
+                setIsDismissed(window.localStorage.getItem(PWA_INSTALL_DISMISSED_KEY) === "1");
+            } catch {
+                setIsDismissed(false);
+            }
+        };
+
         setIsStandalone(isStandaloneDisplayMode(window));
         setIsIos(isIosOrIpadOs(window.navigator));
+        setIsAndroid(isAndroidDevice(window.navigator));
         setIsSupported("serviceWorker" in window.navigator);
+        syncDismissed();
 
-        try {
-            setIsDismissed(window.localStorage.getItem(PWA_INSTALL_DISMISSED_KEY) === "1");
-        } catch {
-            setIsDismissed(false);
-        }
+        window.addEventListener(PWA_INSTALL_DISMISS_EVENT, syncDismissed);
+        return () => {
+            window.removeEventListener(PWA_INSTALL_DISMISS_EVENT, syncDismissed);
+        };
     }, []);
 
     const handleInstallClick = async () => {
@@ -54,6 +66,7 @@ export function InstallAppCard() {
         } catch {
             // Ignore storage restrictions.
         }
+        window.dispatchEvent(new Event(PWA_INSTALL_DISMISS_EVENT));
     };
 
     const handleShowAgain = () => {
@@ -63,6 +76,7 @@ export function InstallAppCard() {
         } catch {
             // Ignore storage restrictions.
         }
+        window.dispatchEvent(new Event(PWA_INSTALL_DISMISS_EVENT));
     };
 
     if (!isMounted) {
@@ -116,6 +130,12 @@ export function InstallAppCard() {
                                 <p className="text-sm text-muted-foreground">
                                     Launch Kamooni directly from your app launcher or home screen.
                                 </p>
+                                {isAndroid ? (
+                                    <p className="text-xs text-muted-foreground">
+                                        On Android, if you already enabled push in Chrome before installing, check
+                                        Kamooni&apos;s App info → Notifications if alerts pause.
+                                    </p>
+                                ) : null}
                             </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
@@ -153,6 +173,12 @@ export function InstallAppCard() {
                                     Open your browser menu and choose <strong>Install Kamooni</strong> or{" "}
                                     <strong>Add to Home Screen</strong> whenever you want app-style access.
                                 </p>
+                                {isAndroid ? (
+                                    <p className="text-xs text-muted-foreground">
+                                        On Android, if you already enabled push in Chrome before installing, check
+                                        Kamooni&apos;s App info → Notifications if alerts pause.
+                                    </p>
+                                ) : null}
                             </div>
                         </div>
                         <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={handleDismiss}>

@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState, useTransition } from "react";
-import { Bell, BellOff, Send, Share, Smartphone } from "lucide-react";
+import { Bell, BellOff, RefreshCw, Send, Share, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { isIosOrIpadOs, isStandaloneDisplayMode } from "@/lib/pwa/install-state";
+import { isAndroidDevice, isIosOrIpadOs, isStandaloneDisplayMode } from "@/lib/pwa/install-state";
 import {
     detectClientPushCapability,
     fetchMyPushSubscriptions,
@@ -66,6 +66,7 @@ export function PushNotificationsCard() {
         DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
     );
     const [isLoaded, setIsLoaded] = useState(false);
+    const [isAndroidInstalled, setIsAndroidInstalled] = useState(false);
     const [isDeviceBusy, setIsDeviceBusy] = useState(false);
     const [isSendingTest, setIsSendingTest] = useState(false);
     const [isPending, startTransition] = useTransition();
@@ -76,14 +77,18 @@ export function PushNotificationsCard() {
             return;
         }
 
+        const standalone = isStandaloneDisplayMode(window);
+        const notificationPermission = "Notification" in window ? window.Notification.permission : "unsupported";
+        setIsAndroidInstalled(isAndroidDevice(window.navigator) && standalone);
+
         const nextCapability = detectClientPushCapability({
             isSecureContext: window.isSecureContext,
             hasServiceWorker: "serviceWorker" in window.navigator,
             hasPushManager: "PushManager" in window,
             hasNotification: "Notification" in window,
             isIos: isIosOrIpadOs(window.navigator),
-            isStandalone: isStandaloneDisplayMode(window),
-            notificationPermission: "Notification" in window ? window.Notification.permission : "unsupported",
+            isStandalone: standalone,
+            notificationPermission,
         });
         setCapability(nextCapability);
 
@@ -102,7 +107,7 @@ export function PushNotificationsCard() {
                 .catch(() => null),
         ]);
 
-        setIsSubscribedThisDevice(Boolean(existingSub));
+        setIsSubscribedThisDevice(Boolean(existingSub) && notificationPermission === "granted");
         setActiveDeviceCount(subListResult.subscriptions.length);
 
         if (prefsResult?.push) {
@@ -124,6 +129,23 @@ export function PushNotificationsCard() {
 
     useEffect(() => {
         void refreshState();
+
+        const handleResume = () => {
+            if (document.visibilityState === "visible") {
+                void refreshState();
+            }
+        };
+        const handleFocus = () => {
+            void refreshState();
+        };
+
+        document.addEventListener("visibilitychange", handleResume);
+        window.addEventListener("focus", handleFocus);
+
+        return () => {
+            document.removeEventListener("visibilitychange", handleResume);
+            window.removeEventListener("focus", handleFocus);
+        };
     }, [refreshState]);
 
     if (!isLoaded || !config?.enabled) {
@@ -295,15 +317,33 @@ export function PushNotificationsCard() {
                         </div>
                     </div>
                 ) : capability === "denied" ? (
-                    <div className="flex items-start gap-3 rounded-lg border p-4">
-                        <BellOff className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-                        <div className="space-y-1">
-                            <p className="text-sm font-medium">Notifications are blocked for Kamooni</p>
-                            <p className="text-sm text-muted-foreground">
-                                To enable push alerts on this device, allow Notifications for this site in your
-                                browser settings and reload the page.
-                            </p>
+                    <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex items-start gap-3">
+                            <BellOff className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+                            <div className="space-y-1">
+                                <p className="text-sm font-medium">
+                                    {isAndroidInstalled
+                                        ? "Notifications are off for the installed Kamooni app"
+                                        : "Notifications are blocked for Kamooni"}
+                                </p>
+                                <p className="text-sm text-muted-foreground">
+                                    {isAndroidInstalled
+                                        ? "Long-press the Kamooni icon on your Home Screen, open App info → Notifications, and turn on Allow notifications. Then return here and tap Check again."
+                                        : "To enable push alerts on this device, allow Notifications for this site in your browser settings, then return here and tap Check again."}
+                                </p>
+                            </div>
                         </div>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="shrink-0"
+                            onClick={() => void refreshState()}
+                            disabled={isDeviceBusy}
+                        >
+                            <RefreshCw className="mr-1.5 h-4 w-4" />
+                            Check again
+                        </Button>
                     </div>
                 ) : (
                     <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">

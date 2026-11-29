@@ -1,6 +1,8 @@
 export const PWA_INSTALL_DISMISSED_KEY = "kamooni_pwa_install_dismissed_v1";
+export const PWA_INSTALL_DISMISS_EVENT = "kamooni:pwa-install-dismiss-changed";
 
 export type InstallGuidanceMode = "installed" | "prompt" | "ios_manual" | "browser_manual" | "unsupported";
+export type MobileInstallBannerMode = "hidden" | "android_prompt" | "ios_manual";
 
 export type WindowLike = {
     matchMedia?: (query: string) => { matches: boolean };
@@ -87,4 +89,84 @@ export function getInstallGuidanceMode({
     }
 
     return "browser_manual";
+}
+
+/**
+ * Detects Android browsers / WebAPK contexts from the user agent string.
+ */
+export function isAndroidDevice(nav?: NavigatorLike | null): boolean {
+    return /Android/i.test(nav?.userAgent || "");
+}
+
+const MOBILE_BANNER_EXCLUDED_PREFIXES = [
+    "/login",
+    "/signup",
+    "/onboarding",
+    "/verify-email",
+    "/reset-password",
+    "/forgot-password",
+    "/chat",
+];
+
+/**
+ * Prevents the install banner from covering auth flows, active chats, or subscription settings.
+ */
+export function isMobileInstallBannerRouteAllowed(pathname: string | null | undefined): boolean {
+    if (!pathname) {
+        return false;
+    }
+
+    if (pathname.endsWith("/settings/subscription")) {
+        return false;
+    }
+
+    return !MOBILE_BANNER_EXCLUDED_PREFIXES.some(
+        (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    );
+}
+
+/**
+ * Determines whether and how to show the non-intrusive mobile install banner.
+ */
+export function getMobileInstallBannerMode({
+    isAuthenticated,
+    isStandalone,
+    isDismissed,
+    isSupported,
+    isIos,
+    isAndroid,
+    hasDeferredPrompt,
+    pathname,
+    isSidePanelOpen = false,
+}: {
+    isAuthenticated: boolean;
+    isStandalone: boolean;
+    isDismissed: boolean;
+    isSupported: boolean;
+    isIos: boolean;
+    isAndroid: boolean;
+    hasDeferredPrompt: boolean;
+    pathname: string | null | undefined;
+    isSidePanelOpen?: boolean;
+}): MobileInstallBannerMode {
+    if (
+        !isAuthenticated ||
+        isStandalone ||
+        isDismissed ||
+        !isSupported ||
+        Boolean(isSidePanelOpen) ||
+        !isMobileInstallBannerRouteAllowed(pathname)
+    ) {
+        return "hidden";
+    }
+
+    if (isAndroid && hasDeferredPrompt) {
+        return "android_prompt";
+    }
+
+    if (isIos) {
+        return "ios_manual";
+    }
+
+    return "hidden";
 }

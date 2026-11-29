@@ -18,6 +18,7 @@ import { Metadata, Viewport } from "next";
 import { getDefaultCircle } from "@/lib/data/circle";
 import { MapboxInitializer } from "@/components/map/map-initializer";
 import { FeedPostDialog } from "@/components/global-create/feed-post-dialog"; // Import FeedPostDialog
+import { MobileInstallBanner } from "@/components/pwa/mobile-install-banner";
 import { PwaLifecycle } from "@/components/pwa/pwa-lifecycle";
 
 // Disable caching for this layout to prevent the "hard refresh bug"
@@ -66,6 +67,7 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                             <Toaster />
                             <Authenticator />
                             <PwaLifecycle />
+                            <MobileInstallBanner />
                             <ImageGallery />
                             <Onboarding />
                             <MapboxInitializer mapboxKey={serverConfig.mapboxKey} />
