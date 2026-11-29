@@ -5,6 +5,7 @@ import {
     computeNextRetryDelayMs,
     enqueuePushJobsForNotifications,
     isPushSuppressedByPauseConfig,
+    isRecipientEligibleForPush,
     processPendingPushJobs,
     type PushDispatcherStore,
     type PushRecipientRecord,
@@ -272,6 +273,43 @@ describe("Durable push enqueue and dispatcher lifecycle", () => {
         );
         assert.equal(enqueuedRes.enqueued, 2);
         assert.equal(jobs.size, 2);
+    });
+
+    it("allows pending_verification users and excludes rejected users from push delivery", async () => {
+        const now = new Date("2026-11-27T12:00:00Z");
+        const pendingUser: PushRecipientRecord = {
+            did: "did:pending",
+            handle: "pending-user",
+            accountStatus: "pending_verification",
+        };
+        const rejectedUser: PushRecipientRecord = {
+            did: "did:rejected",
+            handle: "rejected-user",
+            accountStatus: "rejected",
+        };
+
+        assert.equal(isRecipientEligibleForPush(pendingUser, "pm_received", now), true);
+        assert.equal(isRecipientEligibleForPush(pendingUser, "user_verified", now), true);
+        assert.equal(isRecipientEligibleForPush(rejectedUser, "pm_received", now), false);
+        assert.equal(isRecipientEligibleForPush(rejectedUser, "user_verified", now), false);
+
+        const { store, jobs } = createMemoryDispatcherStore({
+            users: [pendingUser, rejectedUser],
+            subscriptions: [makeSub("sub-pending", "did:pending"), makeSub("sub-rejected", "did:rejected")],
+        });
+
+        const enqueueResult = await enqueuePushJobsForNotifications(
+            [
+                { _id: "n-pending", userId: "did:pending", type: "pm_received", content: { roomId: "r-pending" } },
+                { _id: "n-rejected", userId: "did:rejected", type: "pm_received", content: { roomId: "r-rejected" } },
+            ],
+            { env: enabledEnv, store, now: () => now },
+        );
+
+        assert.deepEqual(enqueueResult, { enqueued: 1, skipped: 1 });
+        assert.equal(jobs.size, 1);
+        const [job] = [...jobs.values()];
+        assert.equal(job?.userDid, "did:pending");
     });
 
     it("handles accepted, 410 permanent revoke, 429/5xx retry + terminal failure, and suppression checks", async () => {

@@ -144,7 +144,7 @@ export function isRecipientEligibleForPush(
     if (!user) {
         return false;
     }
-    if (user.accountStatus === "rejected" || user.accountStatus === "pending_verification") {
+    if (user.accountStatus === "rejected") {
         return false;
     }
 
