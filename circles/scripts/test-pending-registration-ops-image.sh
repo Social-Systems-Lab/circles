@@ -121,8 +121,7 @@ assert operations["pendingStatusMetrics"] == {
         "provisioning_claimed": None,
         "unknown": None,
     },
-    "scanLimit": 1000,
-    "documentLimit": 5000,
+    "queryTimeMs": 5000,
 }
 assert operations["lockMetrics"]["provisioning"]["ageAvailable"] is False
 assert operations["lockMetrics"]["finalization"]["ageAvailable"] is False
@@ -136,11 +135,8 @@ assert operations["auditEvents"]["documentLimit"] == 20000
 assert operations["runtime"]["available"] is False
 assert operations["runtimeRoutingConsistency"]["status"] == "unavailable"
 assert operations["monitoringLimits"] == {
-    "pendingStatusRecords": 1000,
-    "pendingStatusDocuments": 5000,
     "manualReviewRecords": 100,
-    "manualReviewDocuments": 500,
-    "identityReservationDocuments": 500,
+    "queryTimeMs": 5000,
     "auditDocuments": 20000,
 }
 assert inspection == {"count": 0, "results": []}
@@ -413,8 +409,7 @@ assert status["manualReviewMetrics"] == {
     "transientActiveProvisioning": 0,
     "recoverableFinalize": 0,
     "recordLimit": 100,
-    "pendingDocumentLimit": 500,
-    "reservationDocumentLimit": 500,
+    "queryTimeMs": 5000,
 }
 assert status["auditEvents"]["emailSent"] == {"last15Minutes": 1, "last60Minutes": 1}
 assert status["auditEvents"]["emailFailed"] == {"last15Minutes": 0, "last60Minutes": 1}
@@ -515,6 +510,7 @@ if (db.circles.countDocuments({ "metadata.pendingRegistrationId": "duplicate-cor
 db.circles.deleteMany({ "metadata.pendingRegistrationId": "duplicate-correlation" });
 ' >/dev/null
 
+audit_before="$(docker exec "$mongo" mongosh mongodb://127.0.0.1:27017/circles --quiet --eval 'EJSON.stringify(db.pendingRegistrationAuditEvents.find().sort({_id: 1}).toArray())')"
 for _ in 1 2; do
     printf '%s\n' "$operator_token" | docker run --rm --interactive --network "$network" \
         -e MONGODB_URI=mongodb://"$mongo":27017/circles \
@@ -527,11 +523,22 @@ const reservations = db.pendingRegistrationDidReservations.getIndexes().map((ent
 const provisioning = db.pendingRegistrationProvisioningLocks.getIndexes().map((entry) => entry.name);
 const finalization = db.pendingRegistrationFinalizationLocks.getIndexes().map((entry) => entry.name);
 const accounts = db.circles.getIndexes().map((entry) => entry.name);
+const audit = db.pendingRegistrationAuditEvents.getIndexes();
+const auditTime = audit.find((entry) => entry.name === "occurredAt_-1");
+if (auditTime?.key.occurredAt !== -1 || auditTime.unique || auditTime.expireAfterSeconds !== undefined) quit(1);
+if (!audit.some((entry) => entry.key.expiresAt === 1 && entry.expireAfterSeconds === 0)) quit(1);
+if (!audit.some((entry) => entry.key.pendingRegistrationId === 1 && entry.key.occurredAt === -1)) quit(1);
 if (!pending.includes("normalizedEmail_1") || !pending.includes("requestedHandle_1")) quit(1);
 if (!reservations.includes("did_1")) quit(1);
 if (!provisioning.includes("expiresAt_1") || !finalization.includes("expiresAt_1")) quit(1);
 if (!accounts.some((name) => name.includes("metadata.pendingRegistrationId"))) quit(1);
 ' >/dev/null
+
+audit_after="$(docker exec "$mongo" mongosh mongodb://127.0.0.1:27017/circles --quiet --eval 'EJSON.stringify(db.pendingRegistrationAuditEvents.find().sort({_id: 1}).toArray())')"
+[[ "$audit_before" == "$audit_after" ]] || {
+    echo "Additive audit index preparation changed existing audit records." >&2
+    exit 1
+}
 
 collections_before_failed_auth="$(docker exec "$mongo" mongosh mongodb://127.0.0.1:27017/circles --quiet --eval 'JSON.stringify(db.getCollectionNames().sort())')"
 if printf '%s\n' "wrong-$operator_token" | docker run --rm --interactive --network "$network" \

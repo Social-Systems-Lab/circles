@@ -157,16 +157,25 @@ export async function inspectPendingRegistrationReconciliation(
         .find()
         .toArray();
     const reservationsByOwner = new Map(reservations.map((reservation) => [reservation._id, reservation.did]));
+    return inspectReconciliationCandidates(
+        db,
+        options.usersDirectory,
+        records.map((record) => ({
+            ...record,
+            reservedDid: record.reservedDid || reservationsByOwner.get(record._id.toHexString()) || null,
+        })),
+    );
+}
+
+export async function inspectReconciliationCandidates(
+    db: Db,
+    usersDirectory: string,
+    records: PendingRegistration[],
+): Promise<PendingRegistrationReconciliation[]> {
     const results: PendingRegistrationReconciliation[] = [];
     for (const record of records) {
-        const reservedDid = record.reservedDid || reservationsByOwner.get(record._id.toHexString());
-        if (!reservedDid) {
-            if (record.status === "provisioning_claimed") {
-                results.push(await inspectClaimWithoutDid(db, record));
-            }
-            continue;
-        }
-        results.push(await inspectRecord(db, options.usersDirectory, { ...record, reservedDid }));
+        if (record.reservedDid) results.push(await inspectRecord(db, usersDirectory, record));
+        else if (record.status === "provisioning_claimed") results.push(await inspectClaimWithoutDid(db, record));
     }
     return results;
 }
