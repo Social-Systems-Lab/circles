@@ -243,7 +243,7 @@ pending routing.
 
 ## Watchdog alert canary
 
-In legacy mode, verify the actual watchdog alert template and sanitized payload without changing
+In legacy mode, verify the watchdog alert subject and sanitized payload without changing
 registration routing:
 
 ```bash
@@ -256,9 +256,8 @@ routing to remain `legacy`, both pending-registration flags to be disabled, and 
 with no retained locks or reconciliation evidence. It reads `ONBOARDING_ALERT_EMAIL` from the protected
 activation file and requires the confirmation phrase `SEND_WATCHDOG_ALERT_CANARY`.
 
-It sends exactly one message through the production Postmark transport using the same
-`notification-reminder` template model builder as the live watchdog. The canary reports only
-provider acceptance, template alias and MessageID presence. It does not print the recipient, token,
+It sends exactly one plain-text message through the same Postmark endpoint and payload builder as
+the live watchdog. The canary reports provider acceptance, transport and MessageID presence. It does not print the recipient, token,
 sender, provider response body or message ID. Runtime credentials and the recipient are supplied to
 the one-off container over stdin rather than environment variables or command arguments. The
 container has no database credentials, production volumes, Docker socket or routing operator
@@ -539,39 +538,56 @@ provisioning, or modify identity data.
 The watchdog reports one of:
 
 - `healthy`: no alert and no routing change.
-- `warning`: sanitized operator alert only.
-- `critical`: alert and, when the runtime deployment ID still matches the pending routing record,
-  the protected `pending -> paused` CAS transition. The CAS filter includes the expected pending mode
-  and deployment ID so a concurrently replaced deployment cannot be paused accidentally.
-- `monitoring_unavailable`: never treated as healthy. One bounded/unavailable sample alerts the
-  operator; a second consecutive sample pauses registration. A monitoring query exception returns
-  HTTP 503, records a durable failed heartbeat, sends a sanitized fallback alert through the same
-  bounded queue, and pauses on the second consecutive exception when deployment scope can be proven.
+- `warning`: actionable conditions may generate an operator email. Routine unfinished
+  `pending_email` records contribute to status counts and age metrics. Their age and absolute
+  count do not trigger alerts or automatic pauses.
+- `critical`: the watchdog attempts the protected `pending -> paused` compare-and-set before
+  delivering the alert. The filter requires the expected mode and matching deployment ID.
+- `monitoring_unavailable`: a single incomplete safety sample is a warning. Two consecutive
+  incomplete samples are critical. A query exception returns HTTP 503, records a failed heartbeat
+  when MongoDB is available, and uses the same deployment-scoped containment and notification policy.
 
-Alerts are deduplicated through durable `onboardingWatchdogState` data. Alert delivery is attempted
-after containment and cannot prevent the automatic pause. If Postmark is also failing, the
-registration path pauses and the cron command reports a nonzero result. Up to six alert attempts
-are retried every five minutes for at most 30 minutes while routing is paused. Retrying an alert
-never resumes registration. An old deployment's counters, lock history and alert state are discarded
-when the pending deployment ID changes or when unversioned state is encountered.
+Notification state is durable in `onboardingWatchdogState` and scoped to the deployment.
+Actionable warnings share a 24-hour cooldown. Unchanged critical conditions repeat at most once
+every 24 hours. A newly observed critical cause, a recurrence after confirmed resolution, or an
+automatic pause alerts on the same watchdog run. Healthy runs do not send a daily message.
+Failed delivery has its own retry budget of six attempts total within 30 minutes, at the five-minute
+cron cadence. Alert delivery failures cannot prevent containment. If a watchdog process stops after
+pausing signup, the next run checks the recorded routing transition and retries an unrecorded pause
+notification. If MongoDB is unavailable,
+the emergency alert uses a process-local cooldown and retry budget until durable state is available.
+
+One recovery notice follows a complete safety sample that confirms the reported critical conditions
+have cleared and no locks or reconciliation remain. The notice reports observed routing, including
+when signup is still paused. Reactivation remains a separate operator action. An unversioned or
+different-deployment state cannot suppress notifications for the current deployment. Existing
+same-deployment version 2 state and eligible delivery retries are retained.
+
+Email subjects and bodies identify severity, known reasons, observed routing and the recommended
+operator response. Reasons are drawn from fixed, non-identifying descriptions.
 
 The watchdog evaluates:
 
 - deployment ID and runtime/routing consistency
-- manual-review identity classifications
-- provisioning/pickup lock persistence across separate five-minute samples
-- provisioning age over ten minutes
-- email-failure bursts and provisioning-interruption bursts
-- more than 25 unfinished registrations
-- bounded monitoring scans that cannot safely produce an answer
+- confirmed identity manual-review classifications
+- the same active provisioning or finalization lock in two samples within 15 minutes
+- provisioning or claimed provisioning last updated more than ten minutes ago
+- three recent email failures, or more than 10% failures among at least ten email events, in 15 minutes
+- three recent provisioning interruptions in 15 minutes
+- incomplete bounded monitoring, including exceeding identity, lock or audit budgets
+
+Single isolated email failures, recent interruptions, reconciliation in progress, a newly observed
+active lock and a verified continuation older than 25 minutes remain actionable warning signals.
+ALTCHA and the existing per-IP and per-email rate limits continue to protect signup.
 
 The manual-review scanner correlates active provisioning/finalization locks to the exact pending or
 account record. Incomplete credentials seen during a legitimate operation under ten minutes old are
 reported separately as `transientActiveProvisioning` rather than confirmed manual review. Unrelated
 locks do not suppress another record's manual-review incident.
 
-Legacy mode does not access or create watchdog state. Paused mode never changes routing; it may
-retry an already-pending deployment-scoped alert or clear an exhausted alert record. Staging and
+Legacy mode does not access or create watchdog state. Paused mode never changes routing. It can
+retry notifications and evaluate the resolution of reported incidents for its runtime deployment.
+A bounded MongoDB lease prevents overlapping runs from making duplicate notification decisions. Staging and
 development images, identified by the immutable deployment-role marker, also no-op.
 
 `status` includes a sanitized watchdog heartbeat:
@@ -612,10 +628,17 @@ Manual monitoring remains available. Run:
 Some metrics are deliberately unavailable rather than unbounded:
 
 - Lock documents do not store acquisition time, so lock age is unavailable; use repeated samples.
-- Status aggregation is skipped above 1,000 unfinished registrations or 5,000 retained records.
-- Manual-review aggregation is skipped above 100 unfinished registrations, 500 retained pending
-  records or 500 DID reservations.
-- Audit aggregation is skipped above 20,000 retained audit documents.
+- Registration status, identity candidate selection and audit aggregation use a five-second MongoDB
+  query budget. Ordinary in-flight or abandoned registrations do not consume a per-record identity
+  budget.
+- Manual review inspects at most 100 unfinished candidates with a reserved DID, a correlated DID
+  reservation, a provisioning claim, inconsistent durable identity evidence or malformed record
+  structure. Reservations are looked up by registration ID. Retained reservations for unrelated
+  registrations do not count toward the limit.
+- The lock limit is 1,000 active records per lock collection.
+- The audit limit is 20,000 relevant events in the last 60 minutes. Older retained events do not
+  consume this budget. The existing registration index setup creates an `occurredAt` index to support
+  this window.
 
 When a metric is unavailable, use `inspect` and application logs without removing data.
 
@@ -701,15 +724,12 @@ Treat these as warnings:
 
 - `reconciliationRequired` is present while at least one provisioning or finalization lock exists
   and no `provisioning`/`provisioning_claimed` updated age exceeds ten minutes
-- `pending_email` is older than 25 minutes; verification links expire at 30 minutes
 - `email_verified` is older than 25 minutes; the verified continuation expires at 30 minutes
 - one isolated Postmark failure or delayed delivery
-- more than ten unfinished registrations, or rapid growth without successful-email activity or
-  corresponding count turnover
 
-For the pilot, stop new signups if unfinished registrations exceed 25 or continue growing while no
-successful-email activity or pending-count turnover is occurring. Re-baseline these count thresholds
-after the supervised canary.
+During the supervised pilot, review rapid growth alongside delivery activity, rate limits, lock and
+error metrics. Use the containment procedure when those signals confirm abuse or operational
+failure.
 
 The following are expected and are not integrity failures by themselves:
 

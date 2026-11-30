@@ -1,12 +1,39 @@
-export const WATCHDOG_ALERT_TEMPLATE_ALIAS = "notification-reminder";
 export const WATCHDOG_ALERT_PRODUCTION_ORIGIN = "https://kamooni.org";
 
-const POSTMARK_API_URL = "https://api.postmarkapp.com/email/withTemplate";
-const SOCIAL_SYSTEMS_LAB_URL = "https://www.socialsystems.io/";
+const POSTMARK_API_URL = "https://api.postmarkapp.com/email";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SAFE_REASON_PATTERN = /^[a-z0-9_]{1,64}$/;
-const SAFE_LEVELS = new Set(["warning", "critical", "monitoring_unavailable"]);
-const SAFE_PAUSE_RESULTS = new Set(["not_requested", "paused", "already_paused", "not_pending", "failed"]);
+
+const REASONS = {
+    automatic_pause_detected: "Stored routing confirms an automatic pause that the watchdog had not recorded.",
+    active_lock_in_flight: "A provisioning or finalization lock is active.",
+    persistent_active_lock: "The same provisioning or finalization lock persisted across watchdog checks.",
+    stuck_provisioning: "A provisioning record has stopped progressing.",
+    manual_review_required: "Registration identity or credential evidence requires manual review.",
+    reconciliation_in_progress: "Registration reconciliation is outstanding.",
+    old_verified_continuation: "An email-verified registration is approaching continuation expiry.",
+    isolated_email_failure: "A recent registration email failed.",
+    email_failure_burst: "Registration email failures crossed the safety threshold.",
+    provisioning_interrupted_recently: "A recent provisioning attempt was interrupted.",
+    provisioning_interruption_burst: "Provisioning interruptions crossed the safety threshold.",
+    deployment_id_mismatch: "Stored signup routing and deployment configuration disagree.",
+    runtime_application_not_running: "The expected application runtime is unavailable.",
+    runtime_email_transport_not_postmark: "The runtime email transport is not configured for Postmark.",
+    runtime_altcha_not_configured: "The runtime ALTCHA configuration is missing.",
+    runtime_postmark_not_configured: "The runtime Postmark configuration is incomplete.",
+    runtime_pending_runtime_gates_incomplete: "Required pending-signup runtime gates are incomplete.",
+    runtime_pending_runtime_deployment_id_mismatch:
+        "The running application and stored routing have different deployment IDs.",
+    runtime_paused_runtime_state_ambiguous: "The paused runtime configuration is inconsistent.",
+    runtime_routing_unavailable: "The watchdog could not verify runtime routing.",
+    manual_review_unavailable: "The watchdog could not complete the bounded identity review.",
+    bounded_monitoring_unavailable: "A bounded registration, lock or audit check could not complete.",
+    monitoring_unavailable: "One or more safety checks could not complete.",
+    monitoring_unavailable_persistent: "Required safety checks failed on consecutive runs.",
+    monitoring_query_failed: "The watchdog could not complete its MongoDB monitoring query.",
+    alert_recipient_unavailable: "The operator alert recipient is missing or invalid.",
+    watchdog_canary: "This is a test of the production watchdog email transport.",
+};
 
 export class WatchdogAlertCanaryError extends Error {
     constructor(code) {
@@ -30,59 +57,49 @@ function productionOrigin(value) {
     return value;
 }
 
-export function sanitizeWatchdogAlertReasons(reasons) {
-    if (!Array.isArray(reasons)) return [];
-    return [
-        ...new Set(reasons.filter((reason) => typeof reason === "string" && SAFE_REASON_PATTERN.test(reason))),
-    ].sort();
-}
-
-export function buildWatchdogAlertTemplateModel({
-    level,
-    reasons,
-    pauseResult,
-    origin = WATCHDOG_ALERT_PRODUCTION_ORIGIN,
-    now = new Date(),
-}) {
-    const safeLevel = SAFE_LEVELS.has(level) ? level : "monitoring_unavailable";
-    const safeReasons = sanitizeWatchdogAlertReasons(reasons);
-    const safePauseResult = SAFE_PAUSE_RESULTS.has(pauseResult) ? pauseResult : "failed";
-    const safeOrigin = productionOrigin(origin);
-    const notifications = [
-        `Onboarding watchdog status: ${safeLevel}`,
-        `Signals: ${safeReasons.join(", ") || "none"}`,
-        `Automatic pause: ${safePauseResult}`,
-    ];
-    const summaryText = `Onboarding watchdog: ${safeLevel}; pause: ${safePauseResult}.`;
+function buildWatchdogAlertMessage({ level, reasons, pauseResult, routing, origin }) {
+    const safeReasons = Array.isArray(reasons)
+        ? [...new Set(reasons.filter((reason) => typeof reason === "string" && Object.hasOwn(REASONS, reason)))]
+        : [];
+    const headline = safeReasons[0] ? REASONS[safeReasons[0]].replace(/\.$/, "") : "Review watchdog status";
+    const severity = level === "critical" ? "CRITICAL" : level === "recovery" ? "RECOVERY" : "WARNING";
+    const safeRouting = routing === "pending" || routing === "paused" ? routing : "unverified";
+    const autoPause = pauseResult === "paused";
+    const subjectPrefix = autoPause ? "Signup automatically paused. " : severity === "RECOVERY" ? "Cleared. " : "";
+    const routingSummary = autoPause
+        ? "The watchdog automatically paused signup."
+        : pauseResult === "failed"
+          ? "The watchdog could not confirm the automatic pause. Check routing immediately."
+          : pauseResult === "not_pending"
+            ? "Routing changed during the pause attempt. Verify the current mode."
+            : "No automatic pause was applied by this notification.";
+    const nextAction =
+        severity === "RECOVERY"
+            ? safeRouting === "paused"
+                ? "The reported critical condition cleared. Signup remains paused. Verify the production onboarding runbook prerequisites before authorizing reactivation."
+                : "The reported critical condition cleared. This message does not certify a successful onboarding reactivation."
+            : severity === "CRITICAL"
+              ? "Check production onboarding status and follow the runbook for the reported condition. Verify routing, locks and reconciliation before authorizing any reactivation."
+              : safeReasons.includes("watchdog_canary")
+                ? "Confirm this message arrived with the expected sender and subject. No operator intervention is required."
+                : "Review production onboarding status and the reported condition. Escalate if the condition persists or new safety checks fail.";
 
     return {
-        name: "Kamooni onboarding operator",
-        notifications,
-        actionUrl: safeOrigin,
-        productUrl: safeOrigin,
-        introText: "Kamooni onboarding requires operator review.",
-        bodyText: "Review routing, pending-registration status and reconciliation state before resuming signup.",
-        summaryText,
-        actionText: "Review Kamooni",
-        product_url: safeOrigin,
-        product_name: "Kamooni",
-        company_name: "Social Systems Lab",
-        company_url: SOCIAL_SYSTEMS_LAB_URL,
-        company_address: "",
-        email_signoff_html: `Thanks for being part of Kamooni!<br><br>The Kamooni Team at <a href="${SOCIAL_SYSTEMS_LAB_URL}">Social Systems Lab</a>`,
-        email_signoff_text: `Thanks for being part of Kamooni!\n\nThe Kamooni Team at Social Systems Lab\n${SOCIAL_SYSTEMS_LAB_URL}`,
-        action_url: safeOrigin,
-        action_text: "Review Kamooni",
-        button_text: "Review Kamooni",
-        intro_text: "Kamooni onboarding requires operator review.",
-        body_text: "Review routing, pending-registration status and reconciliation state before resuming signup.",
-        summary_text: summaryText,
-        support_email: "hello@socialsystems.io",
-        current_year: now.getFullYear().toString(),
+        Subject: `[Kamooni onboarding ${severity}] ${subjectPrefix}${headline} (routing: ${safeRouting})`,
+        TextBody: [
+            `Severity: ${severity}`,
+            `Observed routing: ${safeRouting}`,
+            routingSummary,
+            ...(severity === "RECOVERY" ? ["Previously reported conditions"] : []),
+            ...safeReasons.map((reason) => `- ${REASONS[reason]}`),
+            "",
+            nextAction,
+            origin,
+        ].join("\n"),
     };
 }
 
-export function buildWatchdogAlertCanaryRequest({ origin, transport, token, sender, recipient, now = new Date() }) {
+export function buildWatchdogAlertRequest({ origin, transport, token, sender, recipient, alert }) {
     const safeOrigin = productionOrigin(requiredLine(origin, "missing_production_origin"));
     if (transport !== "postmark") throw new WatchdogAlertCanaryError("email_transport_not_postmark");
     const safeToken = requiredLine(token, "missing_postmark_token");
@@ -98,19 +115,19 @@ export function buildWatchdogAlertCanaryRequest({ origin, transport, token, send
         body: {
             From: safeSender,
             To: safeRecipient,
-            TemplateAlias: WATCHDOG_ALERT_TEMPLATE_ALIAS,
-            TemplateModel: buildWatchdogAlertTemplateModel({
-                level: "warning",
-                reasons: ["watchdog_canary"],
-                pauseResult: "not_requested",
-                origin: safeOrigin,
-                now,
-            }),
+            ...buildWatchdogAlertMessage({ ...alert, origin: safeOrigin }),
         },
     };
 }
 
-export async function sendWatchdogAlertCanary({ request, fetchImpl = globalThis.fetch }) {
+export function buildWatchdogAlertCanaryRequest(configuration) {
+    return buildWatchdogAlertRequest({
+        ...configuration,
+        alert: { level: "warning", reasons: ["watchdog_canary"], pauseResult: "not_requested", routing: "unknown" },
+    });
+}
+
+export async function sendWatchdogAlert({ request, fetchImpl = globalThis.fetch }) {
     let response;
     try {
         response = await fetchImpl(POSTMARK_API_URL, {
@@ -119,7 +136,7 @@ export async function sendWatchdogAlertCanary({ request, fetchImpl = globalThis.
                 Accept: "application/json",
                 "Content-Type": "application/json",
                 "X-Postmark-Server-Token": request.token,
-                "User-Agent": "Kamooni-Watchdog-Alert-Canary/1.0",
+                "User-Agent": "Kamooni-Onboarding-Watchdog/1.0",
             },
             body: JSON.stringify(request.body),
             redirect: "error",
@@ -149,7 +166,7 @@ export async function sendWatchdogAlertCanary({ request, fetchImpl = globalThis.
 
     return {
         accepted: true,
-        template: WATCHDOG_ALERT_TEMPLATE_ALIAS,
+        transport: "postmark",
         messageIdPresent: true,
     };
 }
@@ -163,14 +180,10 @@ async function readInputLines(stream) {
     return lines;
 }
 
-export async function runWatchdogAlertCanary({
-    stdin = process.stdin,
-    fetchImpl = globalThis.fetch,
-    now = new Date(),
-} = {}) {
+export async function runWatchdogAlertCanary({ stdin = process.stdin, fetchImpl = globalThis.fetch } = {}) {
     const [origin, transport, token, sender, recipient] = await readInputLines(stdin);
-    return sendWatchdogAlertCanary({
-        request: buildWatchdogAlertCanaryRequest({ origin, transport, token, sender, recipient, now }),
+    return sendWatchdogAlert({
+        request: buildWatchdogAlertCanaryRequest({ origin, transport, token, sender, recipient }),
         fetchImpl,
     });
 }
