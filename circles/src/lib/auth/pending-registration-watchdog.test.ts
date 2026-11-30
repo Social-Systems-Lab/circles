@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 // @ts-expect-error Bun's runtime test module is available even though this repository does not install its types.
 import { test } from "bun:test";
 import type { PendingRegistrationOperationsStatus } from "@/lib/auth/pending-registration-monitoring";
-import { EMPTY_WATCHDOG_STATE, type WatchdogState } from "@/lib/auth/pending-registration-watchdog-policy";
+import {
+    EMPTY_WATCHDOG_STATE,
+    type WatchdogAlert,
+    type WatchdogState,
+} from "@/lib/auth/pending-registration-watchdog-policy";
 import {
     processPendingRegistrationMonitoringFailure,
     processPendingRegistrationWatchdog,
@@ -16,7 +20,7 @@ const DEPLOYMENT_ID = "production-onboarding-20261115-54e5156b-01";
 
 function status(
     mode: RegistrationRoutingRecord["mode"] = "pending",
-    overrides: { critical?: boolean; warning?: boolean; deploymentId?: string | null } = {},
+    overrides: { critical?: boolean; warning?: boolean; emailFailures?: number; deploymentId?: string | null } = {},
 ): PendingRegistrationOperationsStatus {
     const manualReview = overrides.critical ? 1 : 0;
     return {
@@ -61,8 +65,7 @@ function status(
                 provisioning_claimed: null,
                 unknown: null,
             },
-            scanLimit: 1_000,
-            documentLimit: 5_000,
+            queryTimeMs: 5_000,
         },
         lockMetrics: {
             provisioning: {
@@ -91,13 +94,12 @@ function status(
             manualReview,
             recoverableFinalize: 0,
             recordLimit: 100,
-            pendingDocumentLimit: 500,
-            reservationDocumentLimit: 500,
+            queryTimeMs: 5_000,
         },
         auditEvents: {
             available: true,
             emailSent: { last15Minutes: 0, last60Minutes: 0 },
-            emailFailed: { last15Minutes: 0, last60Minutes: 0 },
+            emailFailed: { last15Minutes: overrides.emailFailures ?? (overrides.warning ? 1 : 0), last60Minutes: 0 },
             provisioningInterrupted: { last15Minutes: 0, last60Minutes: 0 },
             documentLimit: 20_000,
         },
@@ -119,11 +121,9 @@ function status(
             issues: [],
         },
         monitoringLimits: {
-            pendingStatusRecords: 1_000,
-            pendingStatusDocuments: 5_000,
             manualReviewRecords: 100,
-            manualReviewDocuments: 500,
-            identityReservationDocuments: 500,
+            queryTimeMs: 5_000,
+
             auditDocuments: 20_000,
         },
     } as unknown as PendingRegistrationOperationsStatus;
@@ -133,6 +133,7 @@ async function run(
     snapshot: PendingRegistrationOperationsStatus,
     options: {
         previousState?: WatchdogState;
+        now?: Date;
         pauseResult?: Exclude<WatchdogPauseResult, "not_requested">;
         alertFailure?: boolean;
         alertConfigured?: boolean;
@@ -140,12 +141,7 @@ async function run(
 ) {
     const calls = {
         pauses: 0,
-        alerts: [] as Array<{
-            fingerprint: string;
-            level: string;
-            reasons: string[];
-            pauseResult: WatchdogPauseResult;
-        }>,
+        alerts: [] as WatchdogAlert[],
         saved: undefined as WatchdogState | undefined,
         stateReads: 0,
     };
@@ -167,7 +163,7 @@ async function run(
             if (options.alertFailure) throw new Error("synthetic alert failure");
         },
         alertConfigured: options.alertConfigured ?? true,
-        now: () => NOW,
+        now: () => options.now ?? NOW,
     });
     return { result, calls };
 }
@@ -577,4 +573,167 @@ test("monitoring exception alert retries exhaust after six attempts", async () =
     assert.equal(result.result.reasons.includes("alert_retry_exhausted"), true);
     assert.equal(result.alerts, 0);
     assert.equal(result.saved?.alertPending, null);
+});
+
+const hoursAfterStart = (hours: number) => new Date(NOW.getTime() + hours * 60 * 60 * 1000);
+
+test("healthy checks remain silent across days and warnings share a 24-hour cooldown", async () => {
+    const warning = await run(status("pending", { warning: true }));
+    const changedWarning = status();
+    changedWarning.reconciliationRequired = 1;
+    const suppressed = await run(changedWarning, { previousState: warning.calls.saved, now: hoursAfterStart(23) });
+    assert.equal(suppressed.calls.alerts.length, 0);
+
+    const eligible = await run(changedWarning, { previousState: suppressed.calls.saved, now: hoursAfterStart(24) });
+    assert.equal(eligible.calls.alerts[0]?.level, "warning");
+    const healthy = await run(status(), { previousState: eligible.calls.saved, now: hoursAfterStart(72) });
+    assert.equal(healthy.calls.saved?.lastLevel, "healthy");
+    assert.equal(healthy.calls.alerts.length, 0);
+});
+
+test("new critical causes bypass warning and critical cooldowns and unchanged critical repeats after 24 hours", async () => {
+    const warning = await run(status("pending", { warning: true }));
+    const first = await run(status("pending", { critical: true }), {
+        previousState: warning.calls.saved,
+        pauseResult: "failed",
+    });
+    assert.equal(first.calls.alerts[0]?.level, "critical");
+
+    const escalated = await run(status("pending", { critical: true, emailFailures: 3 }), {
+        previousState: first.calls.saved,
+        pauseResult: "failed",
+        now: hoursAfterStart(1),
+    });
+    assert.equal(escalated.calls.alerts[0]?.level, "critical");
+    assert.ok(escalated.calls.alerts[0]?.reasons.includes("email_failure_burst"));
+
+    const paused = status("paused", { critical: true, emailFailures: 3 });
+    const suppressed = await run(paused, { previousState: escalated.calls.saved, now: hoursAfterStart(24) });
+    assert.equal(suppressed.calls.alerts.length, 0);
+    const repeat = await run(paused, { previousState: suppressed.calls.saved, now: hoursAfterStart(25) });
+    assert.equal(repeat.calls.alerts[0]?.level, "critical");
+    assert.equal(repeat.calls.pauses, 0);
+});
+
+test("a successful automatic pause alerts immediately after a previously reported containment failure", async () => {
+    const critical = status("pending", { critical: true });
+    const failure = await run(critical, { pauseResult: "failed" });
+    const contained = await run(critical, { previousState: failure.calls.saved, now: hoursAfterStart(0.1) });
+    assert.equal(contained.calls.alerts[0]?.pauseResult, "paused");
+    assert.equal(contained.calls.alerts[0]?.routing, "paused");
+});
+
+test("paused routing is not recovery, but confirmed resolution sends one recovery notice and rearms the incident", async () => {
+    const critical = await run(status("pending", { critical: true }));
+    const stillCritical = await run(status("paused", { critical: true }), { previousState: critical.calls.saved });
+    assert.equal(stillCritical.calls.alerts.length, 0);
+
+    const incomplete = status("paused");
+    incomplete.manualReviewMetrics = { available: false, reason: "bounded", counts: null };
+    const uncertain = await run(incomplete, { previousState: stillCritical.calls.saved });
+    assert.equal(uncertain.calls.alerts.length, 0);
+    const recovered = await run(status("paused"), { previousState: uncertain.calls.saved });
+    assert.equal(recovered.calls.alerts[0]?.level, "recovery");
+    assert.equal(recovered.calls.alerts[0]?.routing, "paused");
+    assert.equal(recovered.calls.pauses, 0);
+    const quiet = await run(status("paused"), { previousState: recovered.calls.saved });
+    assert.equal(quiet.calls.alerts.length, 0);
+
+    const repeated = await run(status("pending", { critical: true }), { previousState: recovered.calls.saved });
+    assert.equal(repeated.calls.alerts[0]?.level, "critical");
+});
+
+test("a failed recovery email has its own retry budget", async () => {
+    const critical = await run(status("pending", { critical: true }));
+    const failed = await run(status("paused"), { previousState: critical.calls.saved, alertFailure: true });
+    assert.equal(failed.calls.saved?.notification?.recoveryPending?.attempts, 1);
+    const recovered = await run(status("paused"), { previousState: failed.calls.saved });
+    assert.equal(recovered.calls.alerts[0]?.level, "recovery");
+    assert.equal(recovered.calls.saved?.notification?.recoveryPending, null);
+});
+
+test("existing persisted v2 state preserves an actionable cooldown without reporting retired incidents as recoveries", async () => {
+    const legacy = {
+        ...EMPTY_WATCHDOG_STATE,
+        deploymentId: DEPLOYMENT_ID,
+        lastAlertAt: NOW,
+        lastAlertFingerprint: "warning:isolated_email_failure,old_pending_email",
+    };
+    const warning = await run(status("pending", { warning: true }), { previousState: legacy });
+    assert.equal(warning.calls.alerts.length, 0);
+
+    const resolved = await run(status(), {
+        previousState: { ...legacy, lastAlertFingerprint: "critical:excessive_unfinished_registrations" },
+    });
+    assert.equal(resolved.calls.alerts.length, 0);
+    const critical = await run(status("pending", { critical: true }), { previousState: warning.calls.saved });
+    assert.equal(critical.calls.alerts[0]?.level, "critical");
+});
+
+test("failed warning delivery retries inside the 24-hour cooldown and does not delay a new critical alert", async () => {
+    const warning = status("pending", { warning: true });
+    const first = await run(warning, { alertFailure: true });
+    const failedAgain = await run(warning, {
+        previousState: first.calls.saved,
+        alertFailure: true,
+        now: hoursAfterStart(1 / 12),
+    });
+    assert.equal(failedAgain.calls.saved?.alertPending?.attempts, 2);
+
+    const critical = await run(status("pending", { critical: true }), {
+        previousState: failedAgain.calls.saved,
+        now: hoursAfterStart(1 / 6),
+    });
+    assert.equal(critical.calls.alerts[0]?.level, "critical");
+    assert.equal(critical.calls.alerts[0]?.routing, "paused");
+    assert.equal(critical.calls.saved?.alertPending, null);
+});
+
+test("an undelivered critical escalation retries before a recovery notice", async () => {
+    const reported = await run(status("pending", { critical: true }));
+    const escalation = await run(status("paused", { critical: true, emailFailures: 3 }), {
+        previousState: reported.calls.saved,
+        alertFailure: true,
+    });
+    assert.equal(escalation.calls.saved?.alertPending?.attempts, 1);
+    const retry = await run(status("paused"), { previousState: escalation.calls.saved });
+    assert.equal(retry.calls.alerts[0]?.level, "critical");
+    assert.ok(retry.calls.alerts[0]?.reasons.includes("email_failure_burst"));
+    const recovery = await run(status("paused"), { previousState: retry.calls.saved });
+    assert.equal(recovery.calls.alerts[0]?.level, "recovery");
+});
+
+test("a watchdog pause left unrecorded by a stopped process is reported once", async () => {
+    const priorWarning = await run(status("pending", { warning: true }));
+    const paused = status("paused");
+    paused.routing.updatedAt = hoursAfterStart(1 / 12);
+    paused.routing.updatedBy = "onboarding-watchdog";
+
+    const resumedWatchdog = await run(paused, { previousState: priorWarning.calls.saved, now: hoursAfterStart(1 / 6) });
+    assert.equal(resumedWatchdog.calls.pauses, 0);
+    assert.equal(resumedWatchdog.calls.alerts[0]?.level, "critical");
+    assert.ok(resumedWatchdog.calls.alerts[0]?.reasons.includes("automatic_pause_detected"));
+    assert.deepEqual(resumedWatchdog.calls.saved?.notification?.handledPauseAt, paused.routing.updatedAt);
+
+    const recovered = await run(paused, { previousState: resumedWatchdog.calls.saved, now: hoursAfterStart(1 / 4) });
+    assert.deepEqual(
+        recovered.calls.alerts.map(({ level }) => level),
+        ["recovery"],
+    );
+    const quiet = await run(paused, { previousState: recovered.calls.saved, now: hoursAfterStart(1 / 3) });
+    assert.equal(quiet.calls.alerts.length, 0);
+});
+
+test("a recorded automatic pause keeps its retry budget when observed on the next run", async () => {
+    const interrupted = await run(status("pending", { critical: true }), { alertFailure: true });
+    const paused = status("paused", { critical: true });
+    paused.routing.updatedBy = "onboarding-watchdog";
+    const retry = await run(paused, {
+        previousState: interrupted.calls.saved,
+        alertFailure: true,
+        now: hoursAfterStart(1 / 12),
+    });
+    assert.equal(retry.calls.alerts.length, 1);
+    assert.deepEqual(retry.calls.alerts[0]?.reasons, ["manual_review_required"]);
+    assert.equal(retry.calls.saved?.alertPending?.attempts, 2);
 });

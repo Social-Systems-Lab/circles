@@ -17,6 +17,7 @@ const DEPLOYMENT_ID = "production-onboarding-20261115-54e5156b-01";
 function status(
     overrides: {
         pendingRegistrations?: number;
+        pendingEmailAge?: number;
         reconciliationRequired?: number;
         deploymentIdMatches?: boolean;
         runtimeConsistent?: boolean;
@@ -67,7 +68,7 @@ function status(
                       oldestAgeSeconds: null,
                       oldestStatus: null,
                       oldestAgeSecondsByStatus: {
-                          pending_email: null,
+                          pending_email: overrides.pendingEmailAge ?? null,
                           email_verified: null,
                           provisioning: overrides.provisioningAge ?? null,
                           provisioning_claimed: overrides.provisioningClaimedAge ?? null,
@@ -76,7 +77,7 @@ function status(
                       oldestUpdatedAgeSeconds: null,
                       oldestUpdatedStatus: null,
                       oldestUpdatedAgeSecondsByStatus: {
-                          pending_email: null,
+                          pending_email: overrides.pendingEmailAge ?? null,
                           email_verified: null,
                           provisioning: overrides.provisioningAge ?? null,
                           provisioning_claimed: overrides.provisioningClaimedAge ?? null,
@@ -84,8 +85,7 @@ function status(
                       },
                   }
                 : { reason: "bounded_scan_unavailable" }),
-            scanLimit: 1_000,
-            documentLimit: 5_000,
+            queryTimeMs: 5_000,
         },
         lockMetrics: {
             provisioning: {
@@ -126,8 +126,7 @@ function status(
                       recoverableFinalize: 0,
                   }),
             recordLimit: 100,
-            pendingDocumentLimit: 500,
-            reservationDocumentLimit: 500,
+            queryTimeMs: 5_000,
         },
         auditEvents: {
             available: monitoringAvailable,
@@ -161,14 +160,12 @@ function status(
             issues: overrides.runtimeConsistent === false ? ["pending_runtime_gates_incomplete"] : [],
         },
         monitoringLimits: {
-            pendingStatusRecords: 1_000,
-            pendingStatusDocuments: 5_000,
             manualReviewRecords: 100,
-            manualReviewDocuments: 500,
-            identityReservationDocuments: 500,
+            queryTimeMs: 5_000,
+
             auditDocuments: 20_000,
         },
-    } as PendingRegistrationOperationsStatus;
+    } as unknown as PendingRegistrationOperationsStatus;
 }
 
 const evaluate = (
@@ -188,7 +185,6 @@ test("healthy onboarding state has no alert or pause", () => {
     assert.equal(result.level, "healthy");
     assert.deepEqual(result.reasons, []);
     assert.equal(result.shouldPause, false);
-    assert.equal(result.shouldAlert, false);
 });
 
 test("warnings do not pause registration", () => {
@@ -201,8 +197,6 @@ test("warnings do not pause registration", () => {
     );
     assert.equal(result.level, "warning");
     assert.equal(result.shouldPause, false);
-    assert.equal(result.shouldAlert, true);
-    assert.ok(result.reasons.includes("elevated_unfinished_registrations"));
     assert.ok(result.reasons.includes("isolated_email_failure"));
 });
 
@@ -211,7 +205,6 @@ test("confirmed integrity and capacity incidents are critical", () => {
         [status({ manualReview: 1 }), "manual_review_required"],
         [status({ provisioningAge: 601 }), "stuck_provisioning"],
         [status({ emailFailed15: 3 }), "email_failure_burst"],
-        [status({ pendingRegistrations: 26 }), "excessive_unfinished_registrations"],
         [status({ runtimeConsistent: false }), "runtime_pending_runtime_gates_incomplete"],
         [status({ deploymentIdMatches: false }), "deployment_id_mismatch"],
         [status({ provisioningInterrupted15: 3 }), "provisioning_interruption_burst"],
@@ -273,24 +266,13 @@ test("monitoring unavailable is explicit and becomes critical only on the second
     assert.ok(second.reasons.includes("monitoring_unavailable_persistent"));
 });
 
-test("alerts are deduplicated by durable state", () => {
-    const first = evaluate(status({ emailFailed15: 1 }));
-    assert.equal(first.shouldAlert, true);
-    const alertedState: WatchdogState = {
-        ...first.nextState,
-        lastAlertFingerprint: first.alertFingerprint,
-        lastAlertAt: NOW,
-    };
-    const duplicate = evaluate(status({ emailFailed15: 1 }), alertedState);
-    assert.equal(duplicate.shouldAlert, false);
-
-    const later = evaluateOnboardingWatchdog({
-        status: status({ emailFailed15: 1 }),
-        previousState: alertedState,
-        now: new Date(NOW.getTime() + WATCHDOG_ALERT_DEDUPE_MS),
-        alertConfigured: true,
-    });
-    assert.equal(later.shouldAlert, true);
+test("ordinary registration growth and abandoned email attempts remain healthy", () => {
+    for (const pendingRegistrations of [10, 11, 26, 500, 1_500]) {
+        const result = evaluate(status({ pendingRegistrations, pendingEmailAge: 47 * 60 * 60 }));
+        assert.equal(result.level, "healthy");
+        assert.equal(result.shouldPause, false);
+        assert.deepEqual(result.reasons, []);
+    }
 });
 
 test("missing alert recipient is never reported as healthy", () => {
@@ -355,7 +337,6 @@ test("state from another deployment cannot pause or suppress the first alert of 
     );
     assert.equal(result.level, "monitoring_unavailable");
     assert.equal(result.shouldPause, false);
-    assert.equal(result.shouldAlert, true);
     assert.equal(result.nextState.schemaVersion, WATCHDOG_STATE_SCHEMA_VERSION);
     assert.equal(result.nextState.deploymentId, "deployment-b");
     assert.equal(result.nextState.consecutiveMonitoringUnavailable, 1);

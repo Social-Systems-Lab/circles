@@ -6,9 +6,7 @@ import {
 
 export { WATCHDOG_STATE_SCHEMA_VERSION, WATCHDOG_STUCK_PROVISIONING_SECONDS };
 
-export const WATCHDOG_WARNING_PENDING_REGISTRATIONS = 10;
-export const WATCHDOG_CRITICAL_PENDING_REGISTRATIONS = 25;
-export const WATCHDOG_ALERT_DEDUPE_MS = 30 * 60 * 1000;
+export const WATCHDOG_ALERT_DEDUPE_MS = 24 * 60 * 60 * 1000;
 export const WATCHDOG_ALERT_RETRY_WINDOW_MS = 30 * 60 * 1000;
 export const WATCHDOG_ALERT_RETRY_MAX_ATTEMPTS = 6;
 const LOCK_REPEAT_WINDOW_MS = 15 * 60 * 1000;
@@ -18,11 +16,15 @@ export type WatchdogLevel = "healthy" | "warning" | "critical" | "monitoring_una
 export type WatchdogPauseResult = "not_requested" | "paused" | "already_paused" | "not_pending" | "failed";
 export type WatchdogAlertDeliveryStatus = "delivered" | "failed" | null;
 
-export type WatchdogPendingAlert = {
+export type WatchdogAlert = {
     fingerprint: string;
-    level: Exclude<WatchdogLevel, "healthy">;
+    level: Exclude<WatchdogLevel, "healthy"> | "recovery";
     reasons: string[];
     pauseResult: WatchdogPauseResult;
+    routing?: "pending" | "paused" | "unknown";
+};
+
+export type WatchdogPendingAlert = WatchdogAlert & {
     firstFailedAt: Date;
     lastAttemptAt: Date;
     attempts: number;
@@ -40,6 +42,12 @@ export type WatchdogState = {
     lastAlertAt: Date | null;
     lastAlertDeliveryStatus: WatchdogAlertDeliveryStatus;
     alertPending: WatchdogPendingAlert | null;
+    notification?: {
+        warningAt: Date | null;
+        handledPauseAt?: Date;
+        critical: { reasons: string[]; notifiedAt: Date | null; reported: boolean } | null;
+        recoveryPending: WatchdogPendingAlert | null;
+    };
     lastAttemptAt: Date | null;
     lastSuccessfulRunAt: Date | null;
     lastFailureAt: Date | null;
@@ -51,8 +59,9 @@ export type WatchdogEvaluation = {
     level: WatchdogLevel;
     reasons: string[];
     shouldPause: boolean;
-    shouldAlert: boolean;
-    alertFingerprint: string;
+    criticalReasons: string[];
+    monitoringAvailable: boolean;
+    recoverySafe: boolean;
     nextState: WatchdogState;
 };
 
@@ -118,7 +127,7 @@ const provisioningAge = (status: PendingRegistrationOperationsStatus): number | 
     return values.length ? Math.max(...values) : null;
 };
 
-const alertFingerprint = (level: WatchdogLevel, reasons: string[]): string =>
+export const alertFingerprint = (level: WatchdogAlert["level"], reasons: string[]): string =>
     `${level}:${[...new Set(reasons)].sort().join(",")}`;
 
 export function evaluateOnboardingWatchdog(input: {
@@ -128,7 +137,10 @@ export function evaluateOnboardingWatchdog(input: {
     alertConfigured: boolean;
 }): WatchdogEvaluation {
     const { status, now, alertConfigured } = input;
-    const deploymentId = status.routing.deploymentId;
+    const deploymentId =
+        status.routing.mode === "pending"
+            ? status.routing.deploymentId
+            : (status.runtime.registrationDeploymentId ?? null);
     const previousState = normalizeWatchdogState(input.previousState, deploymentId);
     const critical: string[] = [];
     const warnings: string[] = [];
@@ -178,9 +190,6 @@ export function evaluateOnboardingWatchdog(input: {
 
     if (status.pendingStatusMetrics.available) {
         const oldestAges = status.pendingStatusMetrics.oldestAgeSecondsByStatus;
-        if (oldestAges && (oldestAges.pending_email ?? 0) > OLD_CONTINUATION_WARNING_SECONDS) {
-            warnings.push("old_pending_email");
-        }
         if (oldestAges && (oldestAges.email_verified ?? 0) > OLD_CONTINUATION_WARNING_SECONDS) {
             warnings.push("old_verified_continuation");
         }
@@ -200,12 +209,6 @@ export function evaluateOnboardingWatchdog(input: {
         else if (interrupted > 0) warnings.push("provisioning_interrupted_recently");
     }
 
-    if (status.pendingRegistrations > WATCHDOG_CRITICAL_PENDING_REGISTRATIONS) {
-        critical.push("excessive_unfinished_registrations");
-    } else if (status.pendingRegistrations > WATCHDOG_WARNING_PENDING_REGISTRATIONS) {
-        warnings.push("elevated_unfinished_registrations");
-    }
-
     const consecutiveMonitoringUnavailable = unavailable.length
         ? previousState.consecutiveMonitoringUnavailable + 1
         : 0;
@@ -219,6 +222,7 @@ export function evaluateOnboardingWatchdog(input: {
         if (consecutiveMonitoringUnavailable >= 2) {
             level = "critical";
             reasons.push("monitoring_unavailable_persistent");
+            critical.push("monitoring_unavailable_persistent", ...unavailable);
         } else {
             level = "monitoring_unavailable";
         }
@@ -230,19 +234,13 @@ export function evaluateOnboardingWatchdog(input: {
         reasons = [];
     }
 
-    const fingerprint = alertFingerprint(level, reasons);
-    const recentlyAlerted =
-        previousState.lastAlertFingerprint === fingerprint &&
-        previousState.lastAlertAt instanceof Date &&
-        now.getTime() - previousState.lastAlertAt.getTime() < WATCHDOG_ALERT_DEDUPE_MS;
-    const shouldAlert = level !== "healthy" && !recentlyAlerted;
-
     return {
         level,
         reasons: [...new Set(reasons)].sort(),
         shouldPause: level === "critical",
-        shouldAlert,
-        alertFingerprint: alertFingerprint(level, reasons),
+        criticalReasons: [...new Set(critical)].sort(),
+        monitoringAvailable: unavailable.length === 0,
+        recoverySafe: activeLocks === 0 && status.reconciliationRequired === 0,
         nextState: {
             ...previousState,
             schemaVersion: WATCHDOG_STATE_SCHEMA_VERSION,

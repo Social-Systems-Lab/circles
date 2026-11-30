@@ -2,18 +2,16 @@ import crypto from "crypto";
 import { ObjectId, type Db } from "mongodb";
 import { normalizeEmailForComparison, permanentSignupAccountExists } from "@/lib/auth/email-normalization";
 import {
-    inspectPendingRegistrationReconciliation,
+    inspectReconciliationCandidates,
     type PendingRegistrationReconciliation,
 } from "@/lib/auth/pending-registration-reconciliation";
+import type { PendingRegistration } from "@/lib/auth/pending-registration";
 import { getRegistrationRouting } from "@/lib/auth/registration-routing";
 
 export const PENDING_STATUSES = ["pending_email", "email_verified", "provisioning", "provisioning_claimed"] as const;
 export const MONITORING_LIMITS = {
-    pendingStatusRecords: 1_000,
-    pendingStatusDocuments: 5_000,
     manualReviewRecords: 100,
-    manualReviewDocuments: 500,
-    identityReservationDocuments: 500,
+    queryTimeMs: 5_000,
     auditDocuments: 20_000,
 };
 const EMAIL_SENT_AUDIT_EVENTS = [
@@ -56,6 +54,7 @@ type StoredWatchdogState = {
     lastFailureAt?: unknown;
     lastLevel?: unknown;
     alertPending?: unknown;
+    notification?: { recoveryPending?: unknown };
 };
 
 export function summarizeWatchdogHeartbeat(
@@ -73,7 +72,7 @@ export function summarizeWatchdogHeartbeat(
         heartbeatAgeSeconds: null,
         staleAfterSeconds: WATCHDOG_HEARTBEAT_STALE_SECONDS,
         level: null,
-        alertRetryPending: Boolean(state?.alertPending),
+        alertRetryPending: Boolean(state?.alertPending || state?.notification?.recoveryPending),
     };
     if (routing.mode !== "pending") return notApplicable;
 
@@ -93,7 +92,7 @@ export function summarizeWatchdogHeartbeat(
             state?.lastLevel === "monitoring_unavailable"
                 ? state.lastLevel
                 : null,
-        alertRetryPending: Boolean(state?.alertPending),
+        alertRetryPending: Boolean(state?.alertPending || state?.notification?.recoveryPending),
     };
     if (!deploymentStateMatches) {
         return {
@@ -284,7 +283,7 @@ export function runtimeRoutingConsistency(
     };
 }
 
-async function getPendingStatusMetrics(db: Db, collectionNames: Set<string>, pendingRegistrations: number, now: Date) {
+async function getPendingStatusMetrics(db: Db, collectionNames: Set<string>, now: Date) {
     const counts = Object.fromEntries([...PENDING_STATUSES, "unknown"].map((status) => [status, 0]));
     const oldestAgeSecondsByStatus = Object.fromEntries(
         [...PENDING_STATUSES, "unknown"].map((status) => [status, null as number | null]),
@@ -302,43 +301,25 @@ async function getPendingStatusMetrics(db: Db, collectionNames: Set<string>, pen
             oldestUpdatedAgeSeconds: null,
             oldestUpdatedStatus: null,
             oldestUpdatedAgeSecondsByStatus,
-            scanLimit: MONITORING_LIMITS.pendingStatusRecords,
-            documentLimit: MONITORING_LIMITS.pendingStatusDocuments,
+            queryTimeMs: MONITORING_LIMITS.queryTimeMs,
         };
     }
-    const pendingDocuments = await db.collection("pendingRegistrations").estimatedDocumentCount();
-    if (
-        pendingRegistrations > MONITORING_LIMITS.pendingStatusRecords ||
-        pendingDocuments > MONITORING_LIMITS.pendingStatusDocuments
-    ) {
-        return {
-            available: false,
-            reason: "pending-collection-exceeds-safe-status-scan",
-            counts: null,
-            oldestAgeSeconds: null,
-            oldestStatus: null,
-            oldestAgeSecondsByStatus: null,
-            oldestUpdatedAgeSeconds: null,
-            oldestUpdatedStatus: null,
-            oldestUpdatedAgeSecondsByStatus: null,
-            scanLimit: MONITORING_LIMITS.pendingStatusRecords,
-            documentLimit: MONITORING_LIMITS.pendingStatusDocuments,
-        };
-    }
-
     const rows = await db
         .collection("pendingRegistrations")
-        .aggregate<{ _id?: string; count: number; oldestCreatedAt?: Date; oldestUpdatedAt?: Date }>([
-            { $match: { status: { $ne: "provisioned" } } },
-            {
-                $group: {
-                    _id: "$status",
-                    count: { $sum: 1 },
-                    oldestCreatedAt: { $min: "$createdAt" },
-                    oldestUpdatedAt: { $min: "$updatedAt" },
+        .aggregate<{ _id?: string; count: number; oldestCreatedAt?: Date; oldestUpdatedAt?: Date }>(
+            [
+                { $match: { status: { $ne: "provisioned" } } },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 },
+                        oldestCreatedAt: { $min: "$createdAt" },
+                        oldestUpdatedAt: { $min: "$updatedAt" },
+                    },
                 },
-            },
-        ])
+            ],
+            { maxTimeMS: MONITORING_LIMITS.queryTimeMs },
+        )
         .toArray();
     for (const row of rows) {
         const status =
@@ -383,8 +364,7 @@ async function getPendingStatusMetrics(db: Db, collectionNames: Set<string>, pen
         oldestUpdatedAgeSeconds,
         oldestUpdatedStatus,
         oldestUpdatedAgeSecondsByStatus,
-        scanLimit: MONITORING_LIMITS.pendingStatusRecords,
-        documentLimit: MONITORING_LIMITS.pendingStatusDocuments,
+        queryTimeMs: MONITORING_LIMITS.queryTimeMs,
     };
 }
 
@@ -456,43 +436,47 @@ async function getAuditMetrics(db: Db, collectionNames: Set<string>, now: Date) 
         return { available: true, ...empty, documentLimit: MONITORING_LIMITS.auditDocuments };
     }
     const collection = db.collection("pendingRegistrationAuditEvents");
-    if ((await collection.estimatedDocumentCount()) > MONITORING_LIMITS.auditDocuments) {
+    const shortCutoff = new Date(now.getTime() - SHORT_AUDIT_WINDOW_MS);
+    const longCutoff = new Date(now.getTime() - LONG_AUDIT_WINDOW_MS);
+    const rows = await collection
+        .aggregate<{ _id: string; last15Minutes: number; last60Minutes: number }>(
+            [
+                {
+                    $match: {
+                        eventType: {
+                            $in: [
+                                ...EMAIL_SENT_AUDIT_EVENTS,
+                                "pending_registration.email_delivery_failed",
+                                "pending_registration.provisioning_interrupted",
+                            ],
+                        },
+                        occurredAt: { $gte: longCutoff },
+                    },
+                },
+                { $limit: MONITORING_LIMITS.auditDocuments + 1 },
+                {
+                    $group: {
+                        _id: "$eventType",
+                        last60Minutes: { $sum: 1 },
+                        last15Minutes: {
+                            $sum: { $cond: [{ $gte: ["$occurredAt", shortCutoff] }, 1, 0] },
+                        },
+                    },
+                },
+            ],
+            { maxTimeMS: MONITORING_LIMITS.queryTimeMs },
+        )
+        .toArray();
+    if (rows.reduce((total, row) => total + row.last60Minutes, 0) > MONITORING_LIMITS.auditDocuments) {
         return {
             available: false,
-            reason: "audit-collection-exceeds-safe-monitoring-scan",
+            reason: "audit-window-exceeds-safe-monitoring-scan",
             emailSent: null,
             emailFailed: null,
             provisioningInterrupted: null,
             documentLimit: MONITORING_LIMITS.auditDocuments,
         };
     }
-    const shortCutoff = new Date(now.getTime() - SHORT_AUDIT_WINDOW_MS);
-    const longCutoff = new Date(now.getTime() - LONG_AUDIT_WINDOW_MS);
-    const rows = await collection
-        .aggregate<{ _id: string; last15Minutes: number; last60Minutes: number }>([
-            {
-                $match: {
-                    eventType: {
-                        $in: [
-                            ...EMAIL_SENT_AUDIT_EVENTS,
-                            "pending_registration.email_delivery_failed",
-                            "pending_registration.provisioning_interrupted",
-                        ],
-                    },
-                    occurredAt: { $gte: longCutoff },
-                },
-            },
-            {
-                $group: {
-                    _id: "$eventType",
-                    last60Minutes: { $sum: 1 },
-                    last15Minutes: {
-                        $sum: { $cond: [{ $gte: ["$occurredAt", shortCutoff] }, 1, 0] },
-                    },
-                },
-            },
-        ])
-        .toArray();
     const counts = new Map(rows.map((row) => [row._id, row]));
     const sentRows = EMAIL_SENT_AUDIT_EVENTS.map((eventType) => counts.get(eventType)).filter(Boolean);
     const emailSent = {
@@ -516,42 +500,75 @@ async function getAuditMetrics(db: Db, collectionNames: Set<string>, now: Date) 
     };
 }
 
+const DURABLE_IDENTITY_FIELDS = [
+    "reservedDid",
+    "provisioningClaimHash",
+    "provisioningClaimedAt",
+    "reconciliationRequiredAt",
+    "accountId",
+    "accountDid",
+    "provisionedAt",
+];
+
 async function getManualReviewMetrics(
     db: Db,
     collectionNames: Set<string>,
     usersDirectory: string | undefined,
-    pendingRegistrations: number,
     now: Date,
 ) {
     if (!usersDirectory) {
-        return { available: false, reason: "users-directory-not-provided", counts: null };
+        return { available: false as const, reason: "users-directory-not-provided", counts: null };
     }
-    const pendingDocuments = collectionNames.has("pendingRegistrations")
-        ? await db.collection("pendingRegistrations").estimatedDocumentCount()
-        : 0;
-    const reservationDocuments = collectionNames.has("pendingRegistrationDidReservations")
-        ? await db.collection("pendingRegistrationDidReservations").estimatedDocumentCount()
-        : 0;
-    if (
-        pendingRegistrations > MONITORING_LIMITS.manualReviewRecords ||
-        pendingDocuments > MONITORING_LIMITS.manualReviewDocuments ||
-        reservationDocuments > MONITORING_LIMITS.identityReservationDocuments
-    ) {
-        return {
-            available: false,
-            reason: "identity-data-exceeds-safe-manual-review-scan",
-            counts: null,
-            recordLimit: MONITORING_LIMITS.manualReviewRecords,
-            pendingDocumentLimit: MONITORING_LIMITS.manualReviewDocuments,
-            reservationDocumentLimit: MONITORING_LIMITS.identityReservationDocuments,
-        };
-    }
-    const results = await inspectPendingRegistrationReconciliation(db, { usersDirectory });
+    const limits = {
+        recordLimit: MONITORING_LIMITS.manualReviewRecords,
+        queryTimeMs: MONITORING_LIMITS.queryTimeMs,
+    };
     const [pendingRows, provisioningLocks, finalizationLocks] = await Promise.all([
+        // Use the reservation owner key, including reservations with malformed DID values.
+        // An ordinary signup has no durable provisioning evidence until it owns a claim.
         db
             .collection("pendingRegistrations")
-            .find({ status: { $ne: "provisioned" } }, { projection: { status: 1, updatedAt: 1 } })
-            .limit(MONITORING_LIMITS.manualReviewRecords + 1)
+            .aggregate<PendingRegistration & { watchdogReservations: { did?: unknown }[] }>(
+                [
+                    { $match: { $expr: { $ne: [{ $ifNull: ["$status", null] }, "provisioned"] } } },
+                    {
+                        $set: {
+                            watchdogReservationOwner: {
+                                $cond: [{ $eq: [{ $type: "$_id" }, "objectId"] }, { $toString: "$_id" }, null],
+                            },
+                        },
+                    },
+                    {
+                        $lookup: {
+                            from: "pendingRegistrationDidReservations",
+                            localField: "watchdogReservationOwner",
+                            foreignField: "_id",
+                            as: "watchdogReservations",
+                        },
+                    },
+                    {
+                        $match: {
+                            $or: [
+                                { $expr: { $not: [{ $in: [{ $ifNull: ["$status", null] }, [...PENDING_STATUSES]] }] } },
+                                { status: "provisioning_claimed" },
+                                { watchdogReservationOwner: null },
+                                { "watchdogReservations.0": { $exists: true } },
+                                {
+                                    $expr: {
+                                        $or: DURABLE_IDENTITY_FIELDS.map((field) => ({
+                                            $ne: [{ $ifNull: [`$${field}`, null] }, null],
+                                        })),
+                                    },
+                                },
+                                { status: "provisioning", $expr: { $ne: [{ $type: "$updatedAt" }, "date"] } },
+                            ],
+                        },
+                    },
+                    { $limit: MONITORING_LIMITS.manualReviewRecords + 1 },
+                    { $unset: "watchdogReservationOwner" },
+                ],
+                { maxTimeMS: MONITORING_LIMITS.queryTimeMs },
+            )
             .toArray(),
         collectionNames.has("pendingRegistrationProvisioningLocks")
             ? db
@@ -576,14 +593,35 @@ async function getManualReviewMetrics(
         finalizationLocks.length > MAX_LOCK_FINGERPRINT_DOCUMENTS
     ) {
         return {
-            available: false,
+            available: false as const,
             reason: "identity-data-exceeds-safe-manual-review-scan",
             counts: null,
-            recordLimit: MONITORING_LIMITS.manualReviewRecords,
-            pendingDocumentLimit: MONITORING_LIMITS.manualReviewDocuments,
-            reservationDocumentLimit: MONITORING_LIMITS.identityReservationDocuments,
+            ...limits,
         };
     }
+
+    let invalidIdentityEvidence = 0;
+    const classifiableRows: PendingRegistration[] = [];
+    const validDid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+    for (const { watchdogReservations, ...row } of pendingRows) {
+        const reservation = watchdogReservations[0];
+        const reservedDid = row.reservedDid ?? (validDid(reservation?.did) ? reservation.did : null);
+        if (
+            !(row._id instanceof ObjectId) ||
+            (row.status !== "provisioning" && row.status !== "provisioning_claimed") ||
+            !(row.updatedAt instanceof Date) ||
+            Number.isNaN(row.updatedAt.getTime()) ||
+            (row.reservedDid != null && !validDid(row.reservedDid)) ||
+            (reservation && !validDid(reservation.did)) ||
+            (row.reservedDid != null && reservation && row.reservedDid !== reservation.did) ||
+            (!reservedDid && row.status !== "provisioning_claimed")
+        ) {
+            invalidIdentityEvidence += 1;
+        } else {
+            classifiableRows.push({ ...row, reservedDid });
+        }
+    }
+    const results = await inspectReconciliationCandidates(db, usersDirectory, classifiableRows);
     const manualReview = summarizeManualReviewResults(results, {
         activeProvisioningPendingIds: new Set(
             provisioningLocks
@@ -592,7 +630,7 @@ async function getManualReviewMetrics(
         ),
         activeFinalizationAccountIds: new Set(finalizationLocks.map((lock) => String(lock._id))),
         pendingUpdatedAtById: new Map(
-            pendingRows.map((row) => [
+            classifiableRows.map((row) => [
                 row._id.toHexString(),
                 row.updatedAt instanceof Date ? row.updatedAt : new Date(Number.NaN),
             ]),
@@ -600,15 +638,16 @@ async function getManualReviewMetrics(
         now,
     });
     return {
-        available: true,
-        recordsExamined: results.length,
-        byClassification: manualReview.byClassification,
-        manualReview: manualReview.manualReview,
+        available: true as const,
+        recordsExamined: pendingRows.length,
+        byClassification: {
+            ...manualReview.byClassification,
+            ...(invalidIdentityEvidence ? { manual_review_invalid_identity_evidence: invalidIdentityEvidence } : {}),
+        },
+        manualReview: manualReview.manualReview + invalidIdentityEvidence,
         transientActiveProvisioning: manualReview.transientActiveProvisioning,
         recoverableFinalize: results.filter((result) => result.classification === "recoverable_finalize").length,
-        recordLimit: MONITORING_LIMITS.manualReviewRecords,
-        pendingDocumentLimit: MONITORING_LIMITS.manualReviewDocuments,
-        reservationDocumentLimit: MONITORING_LIMITS.identityReservationDocuments,
+        ...limits,
     };
 }
 
@@ -715,7 +754,9 @@ export async function getOperationsStatus(db: Db, options: { usersDirectory?: st
         (await db.listCollections({}, { nameOnly: true }).toArray()).map(({ name }) => name),
     );
     const count = (name: string, filter: Record<string, unknown> = {}) =>
-        collectionNames.has(name) ? db.collection(name).countDocuments(filter) : Promise.resolve(0);
+        collectionNames.has(name)
+            ? db.collection(name).countDocuments(filter, { maxTimeMS: MONITORING_LIMITS.queryTimeMs })
+            : Promise.resolve(0);
     const routing = await getRegistrationRouting(db.collection("registrationRouting"));
     const watchdogState = collectionNames.has("onboardingWatchdogState")
         ? await db.collection<StoredWatchdogState>("onboardingWatchdogState").findOne({ _id: "onboarding-watchdog" })
@@ -730,9 +771,9 @@ export async function getOperationsStatus(db: Db, options: { usersDirectory?: st
         await Promise.all([
             getLockMetrics(db, collectionNames, "pendingRegistrationProvisioningLocks", now),
             getLockMetrics(db, collectionNames, "pendingRegistrationFinalizationLocks", now),
-            getPendingStatusMetrics(db, collectionNames, pendingRegistrations, now),
+            getPendingStatusMetrics(db, collectionNames, now),
             getAuditMetrics(db, collectionNames, now),
-            getManualReviewMetrics(db, collectionNames, options.usersDirectory, pendingRegistrations, now),
+            getManualReviewMetrics(db, collectionNames, options.usersDirectory, now),
         ]);
     const runtime = parseRuntimeSummary(options.runtimeSummary);
     return {

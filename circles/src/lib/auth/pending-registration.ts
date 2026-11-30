@@ -203,6 +203,7 @@ export async function ensurePendingRegistrationIndexes(collections: PendingRegis
         collections.didReservations.createIndex({ createdAt: 1 }),
         collections.rateLimits.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
         collections.auditEvents.createIndex({ pendingRegistrationId: 1, occurredAt: -1 }),
+        collections.auditEvents.createIndex({ occurredAt: -1 }),
         collections.auditEvents.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     ]);
     await backfillPendingRegistrationDidReservations(collections);

@@ -8,6 +8,7 @@ import type { WatchdogPauseResult } from "@/lib/auth/pending-registration-watchd
 export async function pausePendingRegistrationForWatchdog(
     collection: RegistrationRoutingCollection,
     expectedDeploymentId: string,
+    now?: Date,
 ): Promise<Exclude<WatchdogPauseResult, "not_requested">> {
     const initial = await getRegistrationRouting(collection);
     if (initial.mode !== "pending" || initial.deploymentId !== expectedDeploymentId) {
@@ -20,6 +21,7 @@ export async function pausePendingRegistrationForWatchdog(
             deploymentId: null,
             expectedDeploymentId,
             updatedBy: "onboarding-watchdog",
+            now,
         },
         collection,
     );
