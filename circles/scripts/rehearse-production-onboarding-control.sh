@@ -68,6 +68,7 @@ cleanup() {
         sed -i '/^127[.]0[.]0[.]1 kamooni[.]org$/d' /etc/hosts 2>/dev/null
     fi
     if [[ "$owned" == true ]]; then
+        cleanup_ops01_rehearsal
         rm -f -- "$LOCK_FILE"
         rm -rf -- /root/circles
         rm -f -- "$DISPOSABLE_MARKER"
@@ -178,7 +179,12 @@ install_fixture_files() {
     cp "$SOURCE_APP_DIR/registration-ops/package.json" "$SOURCE_APP_DIR/registration-ops/bun.lock" \
         "$APP_DIR/registration-ops/"
     cp "$SOURCE_APP_DIR/scripts/production-onboarding-control.sh" "$CONTROL_SCRIPT"
-    cp "$SOURCE_APP_DIR/scripts/pending-registration-ops.ts" "$APP_DIR/scripts/"
+    cp "$SOURCE_APP_DIR/scripts/pending-registration-ops.ts" \
+        "$SOURCE_APP_DIR/scripts/production-routine-release.sh" \
+        "$SOURCE_APP_DIR/scripts/production-release-recovery.sh" \
+        "$SOURCE_APP_DIR/scripts/verify-production-release.py" "$APP_DIR/scripts/"
+    mkdir "$APP_DIR/scripts/kamooni-backup"
+    cp "$SOURCE_APP_DIR/scripts/kamooni-backup/kamooni-backup.sh" "$APP_DIR/scripts/kamooni-backup/"
     cp "$SOURCE_APP_DIR/scripts/check-branding-guard.sh" \
         "$SOURCE_APP_DIR/scripts/check-production-staging-isolation.sh" \
         "$SOURCE_APP_DIR/scripts/preflight-messaging-stage1a.sh" \
@@ -266,6 +272,14 @@ const server = http.createServer((request, response) => {
       response.end("verification response completed");
     }, 100);
     response.on("close", () => clearInterval(waitForRelease));
+    return;
+  }
+  if (requestUrl.pathname === "/signup") {
+    response.writeHead(200, { "content-type": "text/html" }).end('<input id="pending-email">');
+    return;
+  }
+  if (requestUrl.pathname === "/signup/pilot") {
+    response.writeHead(307, { location: "/signup" }).end();
     return;
   }
   if (request.url !== "/api/version") {
@@ -410,6 +424,7 @@ services:
       - REHEARSAL_START_DELAY_MS=${REHEARSAL_START_DELAY_MS:-}
       - REHEARSAL_BLOCK_PUBLIC_SHA=${REHEARSAL_BLOCK_PUBLIC_SHA:-}
     volumes:
+      - rehearsal_app_data:/circles
       - circles_users:/circles/users
       - /root/circles/rehearsal-control:/rehearsal-control:ro
       - /root/circles/rehearsal-control/runtime:/rehearsal-runtime:rw
@@ -425,8 +440,15 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: rehearsal-not-a-credential
       # Paused deployment must use the application's verified connection.
       MONGODB_URI: mongodb://stale-fixture@127.0.0.1:27017/wrong_disposable_database
-    tmpfs:
-      - /data/db
+    volumes:
+      - rehearsal_db_data:/data/db
+    networks:
+      - webnet
+  minio:
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    command: ["server", "/data"]
+    volumes:
+      - rehearsal_object_data:/data
     networks:
       - webnet
   nginx:
@@ -456,6 +478,9 @@ services:
     networks:
       - webnet
 volumes:
+  rehearsal_app_data:
+  rehearsal_db_data:
+  rehearsal_object_data:
   circles_users:
     name: ${REHEARSAL_USERS_VOLUME:-circles_users}
 networks:
@@ -470,6 +495,9 @@ YAML
 #!/usr/bin/env bash
 set -euo pipefail
 faults="$REHEARSAL_DOCKER_FAULTS"
+if [[ -f "$faults/routine-enabled" ]]; then
+    source "$faults/ops01-docker-faults.sh"
+fi
 case " $* " in
     *" up -d --no-deps --no-build --pull never --force-recreate circles "*)
         if [[ -f "$faults/retag-before-start" ]]; then
@@ -732,8 +760,10 @@ db.pendingRegistrations.insertOne({
 advance_fake_origin() {
     local label="$1" branch="candidate-$1" sha
     git -C "$EXPECTED_REPO_DIR" switch -q -c "$branch"
-    printf '%s\n' "$label" >"$EXPECTED_REPO_DIR/REHEARSAL_RELEASE"
-    git -C "$EXPECTED_REPO_DIR" add REHEARSAL_RELEASE
+    local path="REHEARSAL_RELEASE"
+    [[ "$label" != routine-* ]] || path="circles/src/lib/rehearsal.txt"
+    printf '%s\n' "$label" >"$EXPECTED_REPO_DIR/$path"
+    git -C "$EXPECTED_REPO_DIR" add "$path"
     git -C "$EXPECTED_REPO_DIR" commit -qm "rehearsal candidate $label"
     sha="$(git -C "$EXPECTED_REPO_DIR" rev-parse HEAD)"
     git -C "$EXPECTED_REPO_DIR" push -q origin HEAD:main
@@ -876,6 +906,7 @@ report_retry_verification_failure() {
     } >&2
 }
 
+source "$SCRIPT_DIR/rehearse-production-routine-release.sh"
 require_disposable_environment
 trap cleanup EXIT
 install_fixture_files
@@ -1297,3 +1328,4 @@ rehearse_registration_links "$nginx_failure_sha" verify
 assert_synthetic_identity_preserved
 
 echo "Disposable production onboarding activation, rollback and paused-deployment rehearsal passed."
+rehearse_ops01_cutover "$nginx_failure_sha"

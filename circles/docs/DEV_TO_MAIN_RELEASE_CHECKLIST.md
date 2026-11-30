@@ -43,6 +43,10 @@ The production build and production-isolation check must complete successfully f
 
 Production deploys only an approved release from `origin/main` using the canonical deployment script.
 
+For the active onboarding runtime, follow [OPS01 production releases](OPS01_PRODUCTION_RELEASES.md).
+Record the complete diff from the serving SHA and verify the required jobs on the exact `main` push
+before approving a routine release. PR checks serve the merge review.
+
 Staging-only email-capture configuration must not enter the production release branch.
 
 Never automatically delete Docker volumes, databases, or persistent storage. For local disk maintenance, prefer conservative pruning of unused Docker build cache; never use `docker system prune --volumes` or `docker volume prune`.

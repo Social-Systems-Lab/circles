@@ -4,6 +4,9 @@ This is the canonical normal production deployment workflow for Kamooni / Circle
 
 Source of truth: [`../deploy-genesis2.sh`](../deploy-genesis2.sh). The filename is legacy and retained for compatibility; do not rename it as part of routine deployment work.
 
+For an already active onboarding deployment, see [OPS01 production releases](OPS01_PRODUCTION_RELEASES.md)
+for classification, the guarded routine command, periodic restoration evidence, and supervised recovery.
+
 The persistent topic-unread rollout includes a one-time, idempotent chat read-state V2 migration. The new image is built
 while the current application remains available. If the migration is already complete, it is verified while the current
 application remains live before that application is replaced. If the migration is incomplete, the deployment enters a

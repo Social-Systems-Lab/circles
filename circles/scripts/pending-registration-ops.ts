@@ -27,6 +27,8 @@ for (let index = 3; index < process.argv.length; index += 2) {
 }
 
 const allowedTransitions = new Set(["legacy:paused", "paused:pending", "pending:paused", "paused:legacy"]);
+const auditCollection = "pendingRegistrationAuditEvents";
+const auditIndexName = "occurredAt_-1";
 
 function authenticateRoutingOperator() {
     const expectedHex = process.env.REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256 || "";
@@ -143,6 +145,67 @@ async function preparePendingRegistrationIndexes(db: Db) {
     };
 }
 
+async function auditIndexStatus(db: Db) {
+    const stats = await db.command({ collStats: auditCollection });
+    const indexes = await db.collection(auditCollection).listIndexes().toArray();
+    const hasKey = (index: (typeof indexes)[number], key: Record<string, number>) =>
+        JSON.stringify(index.key) === JSON.stringify(key);
+    if (
+        !indexes.some((index) => hasKey(index, { pendingRegistrationId: 1, occurredAt: -1 })) ||
+        !indexes.some((index) => hasKey(index, { expiresAt: 1 }) && index.expireAfterSeconds === 0)
+    ) {
+        throw new Error("Existing audit indexes could not be verified");
+    }
+    const target = indexes.find((index) => index.name === auditIndexName);
+    if (target && (!hasKey(target, { occurredAt: -1 }) || target.unique || target.sparse ||
+        target.hidden || target.partialFilterExpression || target.expireAfterSeconds !== undefined)) {
+        throw new Error("Existing audit-time index conflicts with the approved definition");
+    }
+    const sizes = {
+        documents: stats.count,
+        dataBytes: stats.size,
+        storageBytes: stats.storageSize,
+        indexBytes: stats.totalIndexSize,
+    };
+    if (!Object.values(sizes).every((value) => Number.isSafeInteger(value) && value >= 0)) {
+        throw new Error("Audit collection sizing is unavailable");
+    }
+    return { ...sizes, indexPresent: Boolean(target) };
+}
+
+async function setRoutineRouting(db: Db) {
+    authenticateRoutingOperator();
+    const owner = args.get("owner") || "";
+    const at = args.get("at") || "";
+    const expectedAt = new Date(at);
+    const deploymentId = process.env.REGISTRATION_DEPLOYMENT_ID;
+    if (!/^ops01-[a-f0-9]{32}$/.test(owner) || !deploymentId ||
+        Number.isNaN(expectedAt.getTime()) || expectedAt.toISOString() !== at) {
+        throw new Error("Invalid routine routing identity");
+    }
+    const action = args.get("action");
+    const previousActor = args.get("previous-actor");
+    if (action !== "resume" && action !== "contain" && action !== "seal" && (action !== "pause" || !previousActor)) {
+        throw new Error("Invalid routine routing transition");
+    }
+    const resume = action === "resume";
+    const fromPause = resume || action === "seal";
+    const expectedActor = fromPause ? `${owner}:paused` : action === "contain" ? `${owner}:resumed` : previousActor || "";
+    const phase = action === "pause" ? "paused" : resume ? "resumed" : "contained";
+    const changed = await setRegistrationMode(
+        {
+            expectedMode: fromPause ? "paused" : "pending",
+            expectedDeploymentId: fromPause ? null : deploymentId,
+            expectedSnapshot: { updatedAt: expectedAt, updatedBy: expectedActor },
+            mode: resume ? "pending" : "paused",
+            deploymentId: resume ? deploymentId : null,
+            updatedBy: `${owner}:${phase}`,
+        },
+        db.collection("registrationRouting"),
+    );
+    if (!changed) throw new Error("Routine routing compare-and-set rejected the observed state");
+}
+
 async function run(db: Db) {
     if (command === "inspect") {
         const usersDirectory = args.get("users-dir");
@@ -197,6 +260,43 @@ async function run(db: Db) {
         console.log(JSON.stringify(await preparePendingRegistrationIndexes(db), null, 2));
         return;
     }
+    if (command === "routine-route") {
+        await setRoutineRouting(db);
+        return;
+    }
+    if (command === "audit-index-plan" || command === "prepare-audit-index") {
+        if (command === "audit-index-plan") {
+            console.log(JSON.stringify(await auditIndexStatus(db)));
+            return;
+        }
+        if (args.get("confirm") !== "PREPARE_PENDING_REGISTRATION_AUDIT_INDEX") {
+            throw new Error("Explicit audit-index preparation confirmation is required");
+        }
+        authenticateRoutingOperator();
+        const routing = await getRegistrationRouting(db.collection("registrationRouting"));
+        if (routing.mode !== "paused" || routing.deploymentId !== null ||
+            !(routing.updatedAt instanceof Date) || Date.now() - routing.updatedAt.getTime() < 300_000) {
+            throw new Error("Audit-index preparation requires drained paused routing");
+        }
+        const maxDocuments = Number(args.get("max-documents"));
+        const maxStorageBytes = Number(args.get("max-storage-bytes"));
+        const before = await auditIndexStatus(db);
+        if (![maxDocuments, maxStorageBytes].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+            before.documents > maxDocuments || before.storageBytes > maxStorageBytes) {
+            throw new Error("Audit collection exceeds the approved sizing limits");
+        }
+        if (!before.indexPresent) {
+            await db.command({
+                createIndexes: auditCollection,
+                indexes: [{ key: { occurredAt: -1 }, name: auditIndexName }],
+                maxTimeMS: 120_000,
+            });
+        }
+        const after = await auditIndexStatus(db);
+        if (!after.indexPresent) throw new Error("Audit-time index could not be verified");
+        console.log(JSON.stringify(after));
+        return;
+    }
     if (command === "route-set") {
         if (args.get("confirm") !== "SET_REGISTRATION_ROUTE") throw new Error("Explicit confirmation is required");
         authenticateRoutingOperator();
@@ -238,7 +338,10 @@ async function run(db: Db) {
 async function main() {
     const uri = process.env.MONGODB_URI;
     if (!uri) throw new Error("MONGODB_URI is required");
-    const client = new MongoClient(uri, command === "route-status" ? { timeoutMS: 10_000 } : {});
+    const options = command === "route-status" || command === "routine-route" || command === "audit-index-plan"
+        ? { timeoutMS: 10_000 }
+        : command === "prepare-audit-index" ? { timeoutMS: 130_000 } : {};
+    const client = new MongoClient(uri, options);
     try {
         await client.connect();
         await run(client.db(process.env.CIRCLES_MONGODB_DATABASE || "circles"));
@@ -250,6 +353,10 @@ async function main() {
 main().catch((error) => {
     if (command === "verify-provisioned-account") {
         console.error("Provisioned account verification failed safely.");
+        process.exit(1);
+    }
+    if (["routine-route", "audit-index-plan", "prepare-audit-index"].includes(command)) {
+        console.error("Protected operator command failed safely; verify current state before retrying.");
         process.exit(1);
     }
     const message = error instanceof Error ? error.message : "Operator command failed";

@@ -110,6 +110,9 @@ After approval, run these steps as root on Genesis2 from the reviewed production
 
 ## Restore one complete snapshot
 
+See [OPS01 production releases](OPS01_PRODUCTION_RELEASES.md#periodic-restoration-rehearsal)
+for the periodic rehearsal schedule, recovery fingerprint, and evidence required for routine release approval.
+
 Use a disposable or replacement host with isolated storage, no production routes, blocked outbound mail/webhooks and no running Kamooni workers. Run as root in Bash with Docker and Restic installed. Put the off-server Restic credentials in mode-`0600` `restic.env` and `restic.pass` files in `/root/kamooni-backup-config/`.
 
 1. List eligible snapshots and select the full ID for one run.
