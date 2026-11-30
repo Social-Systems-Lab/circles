@@ -9,14 +9,28 @@ if [[ "$#" -lt 1 || "$1" != "main" ]]; then
 fi
 DEPLOY_MODE="legacy"
 RECOVER_PAUSED=false
+ROUTINE_RELEASE=false
+RECOVERY_EVIDENCE_ONLY=false
+ROUTINE_PAUSE_ATTEMPTED=false
+ROUTINE_RESUME_ATTEMPTED=false
+ROUTINE_PAUSED_AT=""
+ROUTINE_RUNTIME_UNCONFIRMED=false
+ROUTINE_VERIFIED=false
+ROUTINE_OWNER=""
+ROUTINE_BACKUP_ID=""
+ROUTINE_REHEARSAL_ID=""
 if [[ "$#" -ne 1 ]]; then
-  if [[ "$#" -ne 3 || ( "$2" != "--paused-onboarding" && "$2" != "--recover-paused-onboarding" ) || ! "$3" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "Error: paused onboarding deployment requires main --paused-onboarding APPROVED_FULL_SHA" >&2
+  if [[ "$#" -eq 2 && "$2" == "--recovery-evidence" ]]; then
+    RECOVERY_EVIDENCE_ONLY=true
+  elif [[ "$#" -ne 3 || ( "$2" != "--paused-onboarding" && "$2" != "--recover-paused-onboarding" && "$2" != "--routine" ) || ! "$3" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Error: use main with --routine, --paused-onboarding or --recover-paused-onboarding and the full approved SHA" >&2
     exit 2
+  else
+    APPROVED_SHA="$3"
+    [[ "$2" != "--recover-paused-onboarding" ]] || RECOVER_PAUSED=true
+    [[ "$2" != "--routine" ]] || ROUTINE_RELEASE=true
   fi
   DEPLOY_MODE="paused-onboarding"
-  APPROVED_SHA="$3"
-  [[ "$2" != "--recover-paused-onboarding" ]] || RECOVER_PAUSED=true
 fi
 for variable in COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_PROFILES BUILDX_BUILDER BUILDKIT_HOST; do
   if [[ -n "${!variable:-}" ]]; then
@@ -78,6 +92,10 @@ finish_deployment() {
   fi
   if [[ "$CANDIDATE_START_PENDING" == true ]]; then
     stop_unverified_application || status=1
+  fi
+  if [[ "$status" -ne 0 && "$ROUTINE_RELEASE" == true && "$ROUTINE_VERIFIED" == false ]] &&
+    declare -F routine_failure >/dev/null; then
+    routine_failure
   fi
   cleanup_temporary_files
   return "$status"
@@ -210,8 +228,12 @@ require_paused_onboarding_secret_files() {
 
 require_paused_operations_idle() {
   local status
-  status="$(MONGODB_URI="$APP_MONGODB_URI" "${OPS_COMPOSE[@]}" run --rm --no-deps --pull never --interactive=false -T registration_ops \
-    operations-status --users-dir /circles/users)" || return 1
+  if [[ "${ROUTINE_RELEASE:-false}" == true ]]; then
+    status="$(routine_ops operations-status --users-dir /circles/users </dev/null)" || return 1
+  else
+    status="$(MONGODB_URI="$APP_MONGODB_URI" "${OPS_COMPOSE[@]}" run --rm --no-deps --pull never --interactive=false -T registration_ops \
+      operations-status --users-dir /circles/users)" || return 1
+  fi
   printf '%s\n' "$status" | python3 "$ACTIVATION_VALIDATOR" operations-idle >/dev/null
 }
 
@@ -234,10 +256,24 @@ stop_nginx_for_paused_onboarding() {
 }
 
 application_sha_is_ancestor() {
-  local sha="$1"
+  local sha="$1" target="${2:-HEAD}"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   git cat-file -e "${sha}^{commit}" 2>/dev/null || return 1
-  git merge-base --is-ancestor "$sha" HEAD
+  git merge-base --is-ancestor "$sha" "$target"
+}
+
+verify_external_version() {
+  local expected_sha="${1:-$GIT_SHA}" output
+  for _ in $(seq 1 20); do
+    if output="$(curl -q -fsS --noproxy kamooni.org --connect-timeout 3 --max-time 5 https://kamooni.org/api/version 2>/dev/null)" && \
+      python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["gitSha"] != sys.argv[1])' \
+        "$expected_sha" <<<"$output" 2>/dev/null; then
+      printf 'Public application SHA verified: %s\n' "$expected_sha"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 active_application_image_id() {
@@ -375,8 +411,10 @@ esac
 
 if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
   [[ "$(id -u)" -eq 0 ]] || fail "paused deployment must run as root"
-  [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] ||
-    fail "check out the approved origin/main SHA before invoking its paused deployment script"
+  if [[ "$ROUTINE_RELEASE" == false && "$RECOVERY_EVIDENCE_ONLY" == false ]]; then
+    [[ "$(git rev-parse HEAD)" == "$APPROVED_SHA" ]] ||
+      fail "check out the approved origin/main SHA before invoking its paused deployment script"
+  fi
   [[ "$(realpath -- "${BASH_SOURCE[0]}")" == "$APP_DIR/deploy-genesis2.sh" ]] ||
     fail "invoke the paused deployment script from the approved checkout"
 fi
@@ -438,11 +476,20 @@ else
       fail "active application internal version endpoint does not match its image SHA"
     require_application_cron_secret "$active_container_id"
   fi
-  require_terminal_confirmation "$confirmation"
+  if [[ "$ROUTINE_RELEASE" == true || "$RECOVERY_EVIDENCE_ONLY" == true ]]; then
+    # All routines run in-process under fd 9; the standalone controller would
+    # try to acquire the same lock again.
+    source "$APP_DIR/scripts/production-routine-release.sh"
+    routine_preflight
+  else
+    require_terminal_confirmation "$confirmation"
+  fi
 fi
 
 echo "Deploying branch: $BRANCH"
-git fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
+if [[ "$ROUTINE_RELEASE" == false ]]; then
+  git fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
+fi
 
 if [[ "$DEPLOY_MODE" == "paused-onboarding" &&
       "$(git rev-parse refs/remotes/origin/main)" != "$APPROVED_SHA" ]]; then
@@ -460,6 +507,8 @@ fi
 
 if [[ "$DEPLOY_MODE" == "legacy" ]]; then
   git merge --ff-only refs/remotes/origin/main
+elif [[ "$ROUTINE_RELEASE" == true ]]; then
+  git merge --ff-only "$APPROVED_SHA"
 fi
 
 if ! require_clean_worktree; then
@@ -502,6 +551,12 @@ echo "Running branding guard for Kamooni..."
 
 if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
   require_paused_onboarding_configuration
+  if [[ "$ROUTINE_RELEASE" == true ]]; then
+    GIT_SHA="$ACTIVE_PAUSED_SHA" DOCKER_DEADLINE=20s MONGODB_URI="$APP_MONGODB_URI" \
+      "${OPS_COMPOSE[@]}" run --rm --no-deps --pull never --interactive=false -T registration_ops route-status |
+      routine_verify route pending "$PAUSED_DEPLOYMENT_ID" "" >/dev/null ||
+      fail "the serving operator cannot verify active onboarding; use the supervised procedure"
+  fi
 fi
 
 echo "Building the read-only registration operator for the production SHA..."
@@ -510,13 +565,22 @@ DOCKER_DEADLINE=30m "${OPS_COMPOSE[@]}" build registration_ops
 echo "Verifying registration routing is unchanged before production deployment..."
 docker image inspect "circles-registration-ops:$GIT_SHA" >/dev/null
 EXPECTED_ROUTING_MODE="legacy"
-if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
+if [[ "$ROUTINE_RELEASE" == true ]]; then
+  ROUTINE_OPERATOR_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "circles-registration-ops:$GIT_SHA")" ||
+    fail "could not pin the routine registration operator image"
+  [[ "$ROUTINE_OPERATOR_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "invalid routine operator image identity"
+  EXPECTED_ROUTING_MODE="pending"
+  ROUTING_STATUS="$(routine_route_record)" || fail "could not confirm routing before routine preparation"
+elif [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
   EXPECTED_ROUTING_MODE="paused-drained"
   ROUTING_STATUS="$(MONGODB_URI="$APP_MONGODB_URI" "${OPS_COMPOSE[@]}" run --rm --no-deps --pull never --interactive=false -T registration_ops route-status)"
 else
   ROUTING_STATUS="$("${OPS_COMPOSE[@]}" run --rm --no-deps --pull never --interactive=false -T registration_ops route-status)"
 fi
-if ! printf '%s\n' "$ROUTING_STATUS" | python3 "$ACTIVATION_VALIDATOR" route-status "$EXPECTED_ROUTING_MODE" >/dev/null; then
+if [[ "$ROUTINE_RELEASE" == true ]]; then
+  routine_verify route pending "$PAUSED_DEPLOYMENT_ID" "" <<<"$ROUTING_STATUS" >/dev/null ||
+    fail "routing changed before routine preparation"
+elif ! printf '%s\n' "$ROUTING_STATUS" | python3 "$ACTIVATION_VALIDATOR" route-status "$EXPECTED_ROUTING_MODE" >/dev/null; then
   if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
     echo "Error: paused onboarding deployment requires verified paused routing and a completed drain." >&2
   else
@@ -526,7 +590,9 @@ if ! printf '%s\n' "$ROUTING_STATUS" | python3 "$ACTIVATION_VALIDATOR" route-sta
   exit 1
 fi
 if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
-  require_paused_operations_idle
+  if [[ "$ROUTINE_RELEASE" == false ]]; then
+    require_paused_operations_idle
+  fi
   # Keep the verified serving image addressable even when a candidate build moves latest.
   retained_image="circles-circles:paused-rollback-$ACTIVE_PAUSED_SHA-${active_image_id#sha256:}"
   docker image tag "$active_image_id" "$retained_image" || fail "could not retain the active production image"
@@ -540,6 +606,11 @@ KAMOONI_DEPLOY_IMAGE_ID="$(docker image inspect --format '{{.Id}}' circles-circl
   fail "newly built production application image is missing"
 verify_application_image_identity "$KAMOONI_DEPLOY_IMAGE_ID" "$GIT_SHA" || \
   fail "newly built production application image SHA, identity, or production role is invalid"
+if [[ "$ROUTINE_RELEASE" == true ]]; then
+  ROUTINE_CRON_IMAGE_ID="$(docker image inspect --format '{{.Id}}' circles-cron:latest)" ||
+    fail "newly built routine cron image is missing"
+  [[ "$ROUTINE_CRON_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "invalid routine cron image identity"
+fi
 
 resolve_application_mongodb_uri() {
   # Resolve the exact environment assigned to the application service. This works even when
@@ -601,15 +672,23 @@ verify_paused_application_runtime() {
 
 verify_registration_routing_paused() {
   local expected_mode="${1:-paused}" status
-  status="$(DOCKER_DEADLINE=20s MONGODB_URI="$APP_MONGODB_URI" "${OPS_COMPOSE[@]}" run \
-    --rm --no-deps --pull never --interactive=false -T registration_ops route-status)" || {
-    echo "Error: could not read registration routing before the deadline" >&2
-    return 1
-  }
+  if [[ "${ROUTINE_RELEASE:-false}" == true ]]; then
+    status="$(routine_route_record)" || return 1
+  else
+    status="$(DOCKER_DEADLINE=20s MONGODB_URI="$APP_MONGODB_URI" "${OPS_COMPOSE[@]}" run \
+      --rm --no-deps --pull never --interactive=false -T registration_ops route-status)" || {
+      echo "Error: could not read registration routing before the deadline" >&2
+      return 1
+    }
+  fi
   printf '%s\n' "$status" | python3 "$ACTIVATION_VALIDATOR" route-status "$expected_mode" >/dev/null || {
     echo "Error: registration routing did not remain paused" >&2
     return 1
   }
+  if [[ "${ROUTINE_RELEASE:-false}" == true ]]; then
+    [[ "$(routine_owned_route paused paused <<<"$status")" == "$ROUTINE_PAUSED_AT" && -n "$ROUTINE_PAUSED_AT" ]] ||
+      return 1
+  fi
 }
 
 require_paused_replacement_ready() {
@@ -626,10 +705,19 @@ require_paused_replacement_ready() {
 }
 
 recreate_and_verify_cron() {
+  if [[ "${ROUTINE_RELEASE:-false}" == true ]]; then
+    [[ "$(docker image inspect --format '{{.Id}}' circles-cron:latest)" == "$ROUTINE_CRON_IMAGE_ID" ]] || return 1
+  fi
   "${BASE_COMPOSE[@]}" up -d --no-deps --no-build --pull never --force-recreate cron || {
     echo "Error: cron service could not be recreated" >&2
     return 1
   }
+  if [[ "${ROUTINE_RELEASE:-false}" == true ]]; then
+    local cron_id
+    cron_id="$("${BASE_COMPOSE[@]}" ps -q cron)" || return 1
+    [[ "$cron_id" =~ ^[a-f0-9]{12,64}$ &&
+       "$(docker inspect --format '{{.Image}}' "$cron_id")" == "$ROUTINE_CRON_IMAGE_ID" ]] || return 1
+  fi
   "${BASE_COMPOSE[@]}" exec -T cron sh -lc \
     'grep -Fq "/api/cron/email-reminders" /etc/crontabs/root && grep -Fq "/api/cron/first-topic-notifications" /etc/crontabs/root && grep -Fq "/api/cron/onboarding-watchdog" /etc/crontabs/root && grep -Eq "^\*/5 .*\/api\/cron\/onboarding-watchdog" /etc/crontabs/root' || {
     echo "Error: cron schedule verification failed" >&2
@@ -640,21 +728,6 @@ recreate_and_verify_cron() {
     echo "Error: authenticated onboarding watchdog invocation failed after cron recreation" >&2
     return 1
   }
-}
-
-verify_external_version() {
-  local output
-  for _ in $(seq 1 20); do
-    if output="$(curl -fsS --noproxy kamooni.org --connect-timeout 3 --max-time 5 https://kamooni.org/api/version 2>/dev/null)" && \
-      python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["gitSha"] != sys.argv[1])' \
-        "$GIT_SHA" <<<"$output" 2>/dev/null; then
-      echo "Version check:"
-      echo "$output"
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
 }
 
 if [[ "$DEPLOY_MODE" == "legacy" ]] &&
@@ -776,6 +849,8 @@ if [[ "$CHAT_READ_STATE_V2_COMPLETION_COUNT" == "1" ]]; then
     exit 1
   fi
 else
+  [[ "$ROUTINE_RELEASE" == false ]] ||
+    fail "chat read-state V2 is incomplete; use the approved high-risk migration procedure"
   echo "Stopping every Compose instance of the old circles application before chat read-state migration..."
   require_paused_replacement_ready
   stop_nginx_for_paused_onboarding
@@ -798,6 +873,11 @@ else
   fi
 fi
 
+if [[ "$ROUTINE_RELEASE" == true ]]; then
+  routine_pause
+  routine_verify_origin
+  routine_approval
+fi
 require_paused_replacement_ready
 stop_nginx_for_paused_onboarding
 if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
@@ -840,6 +920,11 @@ if [[ "$DEPLOY_MODE" == "paused-onboarding" ]]; then
   verify_registration_routing_paused || \
     fail_offline "registration routing changed after restoring public access" true
   PUBLIC_VERIFICATION_PENDING=false
+  if [[ "$ROUTINE_RELEASE" == true ]]; then
+    routine_resume
+    printf 'Routine release %s verified; onboarding is active.\n' "$GIT_SHA"
+    exit 0
+  fi
   echo "Paused onboarding deployment verified at $GIT_SHA; registration remains paused."
   exit 0
 fi

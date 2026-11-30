@@ -4,6 +4,12 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -55,6 +61,12 @@ jobs:
 
       - name: Build and execute registration operator image read-only
         run: ./scripts/test-pending-registration-ops-image.sh
+
+      - name: OPS01 release and recovery checks
+        run: |
+          python3 -B scripts/test-production-release.py
+          bash scripts/test-production-routine-recovery.sh
+          bash scripts/test-production-release-mongo.sh
 
       - name: Build project
         run: bun run build

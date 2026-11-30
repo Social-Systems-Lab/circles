@@ -53,6 +53,8 @@ Usage:
   production-onboarding-control.sh status
   production-onboarding-control.sh inspect [PENDING_OBJECT_ID]
   production-onboarding-control.sh prepare-indexes
+  production-onboarding-control.sh audit-index-plan
+  production-onboarding-control.sh prepare-audit-index APPROVED_FULL_SHA
   production-onboarding-control.sh route-set EXPECTED_MODE NEW_MODE DEPLOYMENT_SELECTOR ACTOR
   production-onboarding-control.sh activate-services
   production-onboarding-control.sh deactivate-services
@@ -196,6 +198,7 @@ run_authenticated_ops() {
     shift
     [[ -r /dev/tty ]] || fail "an interactive terminal is required to read the routing operator token"
     local operator_hash operator_token
+    ulimit -c 0
     operator_hash="$(require_operator_verifier)"
     read -r -s -p 'Routing operator token: ' operator_token </dev/tty
     printf '\n' >/dev/tty
@@ -206,13 +209,15 @@ run_authenticated_ops() {
         printf '%s' "$operator_token" | \
             python3 "$ACTIVATION_VALIDATOR" token-separation "$ACTIVATION_ENV_FILE" >/dev/null
         printf '%s\n' "$operator_token" | \
+            REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" \
             "${ops_activation_compose[@]}" run --rm --no-deps --pull never -T \
-                -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" registration_ops "$@"
+                -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256 registration_ops "$@"
     else
         require_operator_image
         printf '%s\n' "$operator_token" | \
+            REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" \
             "${ops_compose[@]}" run --rm --no-deps --pull never -T \
-                -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" registration_ops "$@"
+                -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256 registration_ops "$@"
     fi
     unset operator_token operator_hash
 }
@@ -232,6 +237,47 @@ require_activation_ready() {
 
 require_operations_idle() {
     run_ops operations-status | python3 "$ACTIVATION_VALIDATOR" operations-idle >/dev/null
+}
+
+require_audit_index_target() {
+    local variable container_id base_json activation_json ops_json
+    for variable in DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_PROFILES; do
+        [[ -z "${!variable:-}" ]] || fail "ambient Docker or Compose targeting is forbidden for audit-index operations"
+    done
+    [[ "$(hostname -s)" == kamooniorg && "$(docker context show)" == default &&
+       "$(docker context inspect default --format '{{.Endpoints.docker.Host}}')" == unix:///var/run/docker.sock &&
+       "$(docker info --format '{{.Name}}' | cut -d . -f 1)" == kamooniorg ]] ||
+        fail "audit-index operations require the local production Docker daemon"
+    case "$(git -C "$REPO_DIR" remote get-url origin)" in
+        https://github.com/Social-Systems-Lab/circles.git|git@github.com:Social-Systems-Lab/circles.git|ssh://git@github.com/Social-Systems-Lab/circles.git) ;;
+        *) fail "unexpected origin for audit-index operations" ;;
+    esac
+    require_compose_contracts
+    require_operator_image
+    verify_running_application_status_identity_if_present
+    container_id="$(application_container_id)" || fail "audit index requires the verified serving application"
+    AUDIT_SERVING_CONTAINER="$container_id"
+    AUDIT_SERVING_SHA="$(docker exec "$container_id" sed -n 's/^gitSha=//p' /app/VERSION)"
+    docker inspect "$container_id" | python3 "$RUNTIME_VALIDATOR" activation \
+        "$(activation_value REGISTRATION_DEPLOYMENT_ID)" "$ACTIVATION_ENV_FILE" >/dev/null
+    base_json="$(mktemp)"
+    TEMP_FILES+=("$base_json")
+    activation_json="$(mktemp)"
+    TEMP_FILES+=("$activation_json")
+    ops_json="$(mktemp)"
+    TEMP_FILES+=("$ops_json")
+    render_compose "$base_json" "${base_compose[@]}"
+    render_compose "$activation_json" "${activation_compose[@]}"
+    render_compose "$ops_json" "${ops_activation_compose[@]}"
+    AUDIT_MONGO_URI="$(docker inspect "$container_id" |
+        python3 "$RUNTIME_VALIDATOR" paused-database "$base_json" "$activation_json" "$ops_json")" ||
+        fail "could not verify the audit index targets the serving database"
+    rm -f -- "$base_json" "$activation_json" "$ops_json"
+}
+
+audit_index_disk_free() {
+    "${base_compose[@]}" exec -T db df -Pk /data/db |
+        python3 -I -c 'import re,sys; lines=sys.stdin.read().splitlines(); fields=lines[1].split(); assert len(lines)==2 and re.fullmatch(r"[0-9]+", fields[3]); print(int(fields[3])*1024)'
 }
 
 render_compose() {
@@ -653,6 +699,43 @@ case "$command_name" in
         require_images
         require_terminal_confirmation PREPARE_PENDING_REGISTRATION_INDEXES
         run_authenticated_ops base prepare-indexes --confirm PREPARE_PENDING_REGISTRATION_INDEXES
+        ;;
+    audit-index-plan)
+        [[ "$#" -eq 0 ]] || usage
+        require_audit_index_target
+        free_bytes="$(audit_index_disk_free)" || fail "could not read MongoDB filesystem capacity"
+        MONGODB_URI="$AUDIT_MONGO_URI" run_ops_with_activation audit-index-plan
+        printf 'MongoDB filesystem free bytes: %s\n' "$free_bytes"
+        ;;
+    prepare-audit-index)
+        [[ "$#" -eq 1 && "$1" =~ ^[a-f0-9]{40}$ && "$1" == "$GIT_SHA" ]] || usage
+        require_audit_index_target
+        timeout 60s git -C "$REPO_DIR" fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+        [[ "$(git -C "$REPO_DIR" rev-parse refs/remotes/origin/main)" == "$GIT_SHA" ]] ||
+            fail "origin/main does not match the approved sensitive candidate"
+        approval="$(python3 -I "$SCRIPT_DIR/verify-production-release.py" index-approval \
+            "/root/circles/release-approvals/$GIT_SHA.json" "$GIT_SHA" "$AUDIT_SERVING_SHA")" ||
+            fail "the exact sensitive index approval and recent sizing evidence are required"
+        read -r max_documents max_storage min_free approved_backup <<<"$approval"
+        source "$SCRIPT_DIR/production-routine-release.sh"
+        APPROVED_SHA="$GIT_SHA"
+        routine_ci build-check.yml build && routine_ci production-staging-isolation.yml production-isolation ||
+            fail "required GitHub main-push jobs could not be verified for the sensitive candidate"
+        BASE_COMPOSE=("${base_compose[@]}")
+        active_container_id="$AUDIT_SERVING_CONTAINER"
+        routine_recovery && [[ "$ROUTINE_BACKUP_ID" == "$approved_backup" ]] ||
+            fail "the approved release-window backup is no longer the current eligible snapshot"
+        MONGODB_URI="$AUDIT_MONGO_URI" require_route_mode paused-drained
+        MONGODB_URI="$AUDIT_MONGO_URI" require_operations_idle
+        free_bytes="$(audit_index_disk_free)" || fail "could not read MongoDB filesystem capacity"
+        [[ "$free_bytes" =~ ^[0-9]+$ ]] && (( free_bytes >= min_free )) ||
+            fail "MongoDB filesystem has less free space than the approval requires"
+        require_terminal_confirmation PREPARE_PENDING_REGISTRATION_AUDIT_INDEX
+        MONGODB_URI="$AUDIT_MONGO_URI" require_route_mode paused-drained
+        MONGODB_URI="$AUDIT_MONGO_URI" require_operations_idle
+        MONGODB_URI="$AUDIT_MONGO_URI" run_authenticated_ops activation prepare-audit-index \
+            --confirm PREPARE_PENDING_REGISTRATION_AUDIT_INDEX \
+            --max-documents "$max_documents" --max-storage-bytes "$max_storage"
         ;;
     route-set)
         [[ "$#" -eq 4 ]] || usage

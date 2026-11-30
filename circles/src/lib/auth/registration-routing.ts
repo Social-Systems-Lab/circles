@@ -66,6 +66,7 @@ export async function setRegistrationMode(
         mode: RegistrationMode;
         deploymentId: string | null;
         expectedDeploymentId?: string | null;
+        expectedSnapshot?: Pick<RegistrationRoutingRecord, "updatedAt" | "updatedBy">;
         updatedBy: string;
         now?: Date;
     },
@@ -77,7 +78,15 @@ export async function setRegistrationMode(
         {
             _id: ROUTING_ID,
             mode: input.expectedMode,
-            ...("expectedDeploymentId" in input ? { deploymentId: input.expectedDeploymentId } : {}),
+            ...("expectedDeploymentId" in input && {
+                deploymentId: input.expectedSnapshot
+                    ? { $eq: input.expectedDeploymentId, $exists: true }
+                    : input.expectedDeploymentId,
+            }),
+            ...(input.expectedSnapshot && {
+                updatedAt: input.expectedSnapshot.updatedAt,
+                updatedBy: input.expectedSnapshot.updatedBy,
+            }),
         },
         {
             $set: {

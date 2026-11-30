@@ -196,11 +196,12 @@ if grep -Fq 'docker-compose.production-activation.yml' "$production"; then
     echo "ordinary production Compose references the activation overlay" >&2
     exit 1
 fi
-if grep -Fq 'MONGODB_URI' "$control"; then
+canary_functions="$(sed -n '/^write_postmark_canary_environment() {/,/^run_completed_account_verification() {/p' "$control")"
+if grep -Fq 'MONGODB_URI' <<<"$canary_functions"; then
     echo "production control must not pass database credentials to the Postmark canary" >&2
     exit 1
 fi
-if grep -Eq -- '--mount|--volume|/var/run/docker.sock' "$control"; then
+if grep -Eq -- '--mount|--volume|/var/run/docker.sock' <<<"$canary_functions"; then
     echo "production control must not attach volumes or the Docker socket to the Postmark canary" >&2
     exit 1
 fi

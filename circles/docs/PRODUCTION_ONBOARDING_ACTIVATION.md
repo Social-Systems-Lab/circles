@@ -345,6 +345,9 @@ routing change is compare-and-set.
 
 ## Deploy while routing is paused
 
+Use [OPS01 production releases](OPS01_PRODUCTION_RELEASES.md) to classify changes and determine
+backup and rehearsal requirements. This section remains the supervised deployment and recovery path.
+
 Use this procedure only to deploy an exact, reviewed `origin/main` commit while registration routing
 must remain `paused`. It preserves the activated onboarding runtime and unfinished `pending_email`
 records, but it never changes routing, activates registrations, resumes the journey, or rolls back to
