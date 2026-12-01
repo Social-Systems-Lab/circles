@@ -61,6 +61,28 @@ def check_dids():
         functions = common.verifier_functions(script, {})
         self.assertEqual(functions["check_dids"](), "defined")
 
+    def test_signing_receipt_uses_only_the_disposition_verified_by_the_did_check(self):
+        script = "#!/bin/bash\nexec python3 - <<'PY'\n" + '''
+def check_dids(evidence, missing):
+    manifest = evidence["manifest"]
+    if manifest == "server_did_signing_pair=present" and not evidence["matching_pair"]:
+        raise ValueError("signing keys do not match")
+''' + "PY\n"
+        check = common.verifier_functions(script, {})["check_dids"]
+        present = "server_did_signing_pair=present"
+        evidence = {"manifest": present, "matching_pair": True}
+        verified = check(evidence, set())
+        evidence["manifest"] = "unverified value after the check"
+        self.assertEqual(worker.signing_pair_receipt_value(verified), "original_verified")
+        absent = check({"manifest": "server_did_signing_pair=absent", "matching_pair": False}, set())
+        self.assertEqual(worker.signing_pair_receipt_value(absent),
+                         "absent_preserved_original_did")
+        with self.assertRaises(ValueError):
+            check({"manifest": present, "matching_pair": False}, set())
+        for malformed in ("", None, "unknown", "server_did_signing_pair=absent\n" + present):
+            with self.subTest(malformed=malformed), self.assertRaises(common.Stop):
+                worker.signing_pair_receipt_value(check({"manifest": malformed, "matching_pair": False}, set()))
+
     def test_fingerprint_and_eligible_snapshot_must_match(self):
         plan = plan_fixture()
         with tempfile.TemporaryDirectory() as directory:

@@ -123,6 +123,16 @@ def check_historical_gaps(plan, evidence, work):
     return set(missing)
 
 
+def signing_pair_receipt_value(verified_manifest):
+    dispositions = {
+        "server_did_signing_pair=absent": "absent_preserved_original_did",
+        "server_did_signing_pair=present": "original_verified",
+    }
+    require(isinstance(verified_manifest, str) and verified_manifest in dispositions,
+            "Server signing-key disposition was not verified.")
+    return dispositions[verified_manifest]
+
+
 def app_environment(settings, jwt):
     login = settings["mongo_login"]
     username = quote(login["username"], safe="")
@@ -273,10 +283,8 @@ def run_worker(plan, legacy, password):
                             plan["image_ids"]["browser"]], data=json.dumps(browser_fixture).encode(), timeout=180)
         require(response.stdout.strip() == b"OPS01_FUNCTIONAL_PASS", "Browser verification did not pass.")
         verify_restored_identity(prefix, plan, settings, mongo, server_did)
-        helpers["check_dids"](evidence, missing)
+        signing_pair = signing_pair_receipt_value(helpers["check_dids"](evidence, missing))
         completed = dt.datetime.now(dt.timezone.utc).isoformat()
-        signing_pair = ("absent_preserved_original_did" if (root / "set/manifest.txt").read_text().strip()
-                        == "server_did_signing_pair=absent" else "original_verified")
         return {"completed_at": completed, "server_signing_pair": signing_pair}
     finally:
         command(["systemctl", "stop", unit], check=False, timeout=60)

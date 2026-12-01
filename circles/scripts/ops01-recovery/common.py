@@ -146,8 +146,12 @@ def verifier_functions(script, values):
     tree.body = [node for node in tree.body if isinstance(
         node, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.ClassDef)
     )]
-    require(any(isinstance(node, ast.FunctionDef) and node.name == "check_dids" for node in tree.body),
+    did_checks = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "check_dids"]
+    require(len(did_checks) == 1,
             "Retained component verifier lacks its expected checks.")
+    # Export the manifest value checked by the pinned verifier, without rereading it for the receipt.
+    did_checks[0].body.append(ast.Return(value=ast.Name(id="manifest", ctx=ast.Load())))
+    ast.fix_missing_locations(tree)
     exec(compile(tree, "<reviewed component verifier>", "exec"), values)
     return values
 
