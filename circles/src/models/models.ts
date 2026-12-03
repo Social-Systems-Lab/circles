@@ -1875,7 +1875,8 @@ export interface EventDisplay extends Event {
     author: Circle; // Creator's details
     circle?: Circle; // Circle details
     attendees?: number; // Aggregated RSVP count (e.g., 'going')
-    userRsvpStatus?: "going" | "interested" | "none"; // Current user RSVP status
+    userRsvpStatus?: EventRsvp["status"] | "none"; // Current user RSVP status
+    userInvitationStatus?: EventInvitation["status"]; // Current viewer on the event detail
     seriesId?: string;
     occurrenceId?: string;
     occurrenceTimestamp?: number;
@@ -1956,6 +1957,23 @@ export const eventInvitationSchema = z.object({
     updatedAt: z.date(),
 });
 export type EventInvitation = z.infer<typeof eventInvitationSchema>;
+
+export type EventGuestInvitationStatus = "pending" | "going" | "interested" | "declined";
+
+export type EventGuestInvitation = {
+    eventId: string;
+    occurrenceKey: number | null;
+    circleId: string;
+    invitedBy: string;
+    email: string;
+    displayName?: string;
+    tokenHash: string;
+    details: { title: string; description: string; location: string; meetingUrl: string };
+    status: EventGuestInvitationStatus;
+    createdAt: Date;
+    updatedAt: Date;
+    sentAt?: Date;
+};
 
 export const secretCircleInvitationSchema = z.object({
     _id: z.any().optional(),

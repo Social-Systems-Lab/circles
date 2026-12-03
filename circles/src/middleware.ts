@@ -2,6 +2,7 @@ import { isAboutSettingsEditor } from "@/lib/auth/settings-editor-access";
 import { verifyUserToken } from "@/lib/auth/jwt";
 import { getAuthCookieNamesForClearing, readAuthToken } from "@/lib/auth/cookie";
 import { NextResponse, type NextRequest } from "next/server";
+import { GUEST_INVITATION_PATH } from "@/lib/event-guest-invitation";
 
 export async function middleware(request: NextRequest) {
     const pathname = request.nextUrl.pathname;
@@ -20,6 +21,9 @@ export async function middleware(request: NextRequest) {
         }
     }
 
+    // This route uses the invitation token in the request body and has no session dependency.
+    if (pathname === GUEST_INVITATION_PATH) return;
+
     // Private media performs its own signed-session check and must return the same
     // neutral 404 for missing, invalid, and unauthorized requests.
     if (pathname === "/private-media" || pathname.startsWith("/private-media/")) {
@@ -34,8 +38,8 @@ export async function middleware(request: NextRequest) {
         console.log("Requesting access to", request.url);
     }
 
+    const token = readAuthToken(request.cookies);
     try {
-        const token = readAuthToken(request.cookies);
         if (token) {
             let payload = await verifyUserToken(token);
             if (typeof payload.userDid !== "string") throw new Error("Invalid authenticated session");
@@ -50,6 +54,16 @@ export async function middleware(request: NextRequest) {
             res.cookies.set(cookieName, "", { maxAge: 0, path: "/" });
         }
         return res;
+    }
+
+    if (
+        !token &&
+        /^\/circles\/[\w-]+\/events\/[a-f\d]{24}(?:_\d+)?$/i.test(pathname) &&
+        request.nextUrl.searchParams.get("respond") === "1"
+    ) {
+        const loginUrl = new URL("/login", request.url);
+        loginUrl.searchParams.set("redirectTo", `${pathname}?respond=1#event-rsvp`);
+        return NextResponse.redirect(loginUrl);
     }
 
     // get circle handle and module handle from url

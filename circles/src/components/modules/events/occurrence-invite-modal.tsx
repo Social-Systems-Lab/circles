@@ -13,6 +13,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
+import { GuestInvitationForm } from "./guest-invitation-form";
+import OccurrenceInviteeList from "./occurrence-invitee-list";
+import type { GuestInvitationPreview } from "@/lib/event-guest-invitation";
 
 type Props = {
     circleHandle: string;
@@ -21,6 +24,7 @@ type Props = {
     occurrenceId: string;
     seriesTitle: string;
     occurrenceLabel: string;
+    event: GuestInvitationPreview;
     open: boolean;
     onOpenChange: (open: boolean) => void;
 };
@@ -219,6 +223,15 @@ export default function OccurrenceInviteModal(props: Props) {
                         {isPending ? "Sending..." : "Send invitations"}
                     </Button>
                 </DialogFooter>
+                <GuestInvitationForm circleHandle={props.circleHandle} eventId={props.occurrenceId} event={props.event} />
+                {props.open && (
+                    <OccurrenceInviteeList
+                        circleHandle={props.circleHandle}
+                        seriesId={props.seriesId}
+                        occurrenceKey={props.occurrenceKey}
+                        guestManagement
+                    />
+                )}
             </DialogContent>
         </Dialog>
     );
