@@ -51,7 +51,7 @@ if grep -nF 'git reset --hard' "$DEPLOY_SCRIPT"; then fail "production deploymen
 
 # Invalid-argument tests execute the real script; its argument check exits before
 # production-directory validation, Git, Docker, database, or service operations.
-for argument_case in missing non_main extra paused_missing_sha paused_short_sha; do
+for argument_case in missing non_main extra paused_missing_sha paused_short_sha routine_missing_sha routine_short_sha; do
   output="$TMP_ROOT/argument-$argument_case.out"
   case "$argument_case" in
     missing) if "$DEPLOY_SCRIPT" >"$output" 2>&1; then fail "missing argument was accepted"; else status=$?; fi ;;
@@ -59,10 +59,12 @@ for argument_case in missing non_main extra paused_missing_sha paused_short_sha;
     extra) if "$DEPLOY_SCRIPT" main extra >"$output" 2>&1; then fail "unknown deployment mode was accepted"; else status=$?; fi ;;
     paused_missing_sha) if "$DEPLOY_SCRIPT" main --paused-onboarding >"$output" 2>&1; then fail "missing approved SHA was accepted"; else status=$?; fi ;;
     paused_short_sha) if "$DEPLOY_SCRIPT" main --paused-onboarding a1b2c3d >"$output" 2>&1; then fail "abbreviated approved SHA was accepted"; else status=$?; fi ;;
+    routine_missing_sha) if "$DEPLOY_SCRIPT" main --routine >"$output" 2>&1; then fail "routine release without an approved SHA was accepted"; else status=$?; fi ;;
+    routine_short_sha) if "$DEPLOY_SCRIPT" main --routine a1b2c3d >"$output" 2>&1; then fail "abbreviated routine SHA was accepted"; else status=$?; fi ;;
   esac
   [[ "$status" -eq 2 ]] || fail "$argument_case argument returned $status instead of 2"
-  if [[ "$argument_case" == "extra" || "$argument_case" == paused_* ]]; then
-    grep -Fq 'Error: paused onboarding deployment requires main --paused-onboarding APPROVED_FULL_SHA' "$output" ||
+  if [[ "$argument_case" == "extra" || "$argument_case" == paused_* || "$argument_case" == routine_* ]]; then
+    grep -Fq 'Error: use main with --routine, --paused-onboarding or --recover-paused-onboarding and the full approved SHA' "$output" ||
       fail "$argument_case returned an unexpected message"
   else
     grep -Fq 'Error: production deployment requires the explicit branch argument: main' "$output" || fail "$argument_case argument returned unexpected message"

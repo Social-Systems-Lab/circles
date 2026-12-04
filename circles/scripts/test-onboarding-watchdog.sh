@@ -63,12 +63,12 @@ grep -Fq 'monitoring_unavailable' "$policy" || {
     echo "Watchdog policy does not expose monitoring-unavailable state." >&2
     exit 1
 }
-grep -Fq 'buildWatchdogAlertTemplateModel' "$route" || {
+grep -Fq 'buildWatchdogAlertRequest' "$route" || {
     echo "Live watchdog alerts do not use the shared canary payload builder." >&2
     exit 1
 }
-grep -Fq 'WATCHDOG_ALERT_TEMPLATE_ALIAS = "notification-reminder"' "$alert_module" || {
-    echo "Watchdog alert canary does not use the live notification template alias." >&2
+grep -Fq 'https://api.postmarkapp.com/email"' "$alert_module" || {
+    echo "Watchdog alert canary does not use the guarded Postmark plain-text endpoint." >&2
     exit 1
 }
 if grep -Eq 'getDb|registrationRouting|pendingRegistrations|MONGODB_URI' "$alert_module"; then
