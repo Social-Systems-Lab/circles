@@ -189,12 +189,13 @@ describe("Push reconciliation and logout revocation", () => {
         assert.equal(storage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY), "sub_123");
     });
 
-    it("revokes subscription server-side before unsubscribing browser on logout and never throws on errors", async () => {
+    it("starts authenticated server revocation and unsubscribes the browser on logout", async () => {
         const storage = createMemoryStorage({ [PUSH_SUBSCRIPTION_ID_STORAGE_KEY]: "sub_999" });
         const { sub, getUnsubscribed } = makeFakeSubscription();
         const events: string[] = [];
 
         const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            assert.equal(init?.credentials, "same-origin");
             events.push(`${init?.method ?? "GET"}:${String(input)}`);
             return new Response(JSON.stringify({ revoked: true }), { status: 200 });
         }) as typeof fetch;
@@ -216,15 +217,46 @@ describe("Push reconciliation and logout revocation", () => {
         assert.deepEqual(events, ["DELETE:/api/push/subscriptions/sub_999", "browser:unsubscribe"]);
         assert.equal(getUnsubscribed(), true);
         assert.equal(storage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY), null);
+    });
 
-        // Network failure during logout still resolves cleanly.
+    it("unsubscribes the browser before logout continues when server revocation stalls", async () => {
+        const storage = createMemoryStorage({ [PUSH_SUBSCRIPTION_ID_STORAGE_KEY]: "sub_stalled" });
+        const { sub, getUnsubscribed } = makeFakeSubscription();
+        let request: { url: string; method?: string; credentials?: RequestCredentials } | undefined;
+        const stalledFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+            request = { url: String(input), method: init?.method, credentials: init?.credentials };
+            return new Promise<Response>(() => {});
+        }) as typeof fetch;
+
+        await revokePushSubscriptionOnLogout({
+            fetchFn: stalledFetch,
+            storage,
+            getSubscription: async () => sub,
+            timeoutMs: 0,
+        });
+
+        assert.deepEqual(request, {
+            url: "/api/push/subscriptions/sub_stalled",
+            method: "DELETE",
+            credentials: "same-origin",
+        });
+        assert.equal(getUnsubscribed(), true);
+        assert.equal(storage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY), null);
+    });
+
+    it("unsubscribes the browser and clears its stored ID when server revocation fails", async () => {
+        const storage = createMemoryStorage({ [PUSH_SUBSCRIPTION_ID_STORAGE_KEY]: "sub_offline" });
+        const { sub, getUnsubscribed } = makeFakeSubscription();
         const failingFetch = (async () => {
             throw new Error("offline");
-        }) as unknown as typeof fetch;
+        }) as typeof fetch;
         await revokePushSubscriptionOnLogout({
             fetchFn: failingFetch,
-            storage: createMemoryStorage({ [PUSH_SUBSCRIPTION_ID_STORAGE_KEY]: "sub_offline" }),
+            storage,
             getSubscription: async () => sub,
         });
+
+        assert.equal(getUnsubscribed(), true);
+        assert.equal(storage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY), null);
     });
 });

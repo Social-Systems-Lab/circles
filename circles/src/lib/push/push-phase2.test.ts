@@ -306,6 +306,32 @@ describe("Push subscription lifecycle and shared-browser isolation", () => {
         assert.equal(docs.get(second.subscriptionId)?.endpointHash, hashPushEndpoint(endpoint));
         assert.equal((await getActivePushSubscriptionDocsForUser("did:user:bob", store)).length, 0);
     });
+
+    it("revokes owned subscriptions and cancels their jobs without initializing indexes", async () => {
+        const { store, docs, cancelledJobs } = createMemorySubscriptionStore();
+        const userDid = "did:user:alice";
+        const endpoint = "https://updates.push.services.mozilla.com/wpush/v2/cleanup-device";
+        const { subscriptionId } = await upsertPushSubscription(
+            { userDid, endpoint, keys: { p256dh: makeBase64UrlBytes(65), auth: makeBase64UrlBytes(16) } },
+            store,
+        );
+        store.ensureIndexes = async () => assert.fail("Revocation must not create indexes while Web Push is off");
+
+        assert.deepEqual(
+            await revokePushSubscriptionForUser({ userDid: "did:user:bob", subscriptionId }, store),
+            { revoked: false, cancelledPendingJobs: 0 },
+        );
+        assert.equal(docs.get(subscriptionId)?.revokedAt, undefined);
+        assert.deepEqual(cancelledJobs, []);
+
+        assert.deepEqual(await revokePushSubscriptionForUser({ userDid, endpoint }, store), {
+            revoked: true,
+            subscriptionId,
+            cancelledPendingJobs: 1,
+        });
+        assert.ok(docs.get(subscriptionId)?.revokedAt);
+        assert.deepEqual(cancelledJobs, [{ subscriptionId, reason: "user_revoked" }]);
+    });
 });
 
 describe("Notification preferences and Web Push error classification", () => {

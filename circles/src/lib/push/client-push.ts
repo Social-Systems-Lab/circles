@@ -374,25 +374,28 @@ export async function unsubscribeCurrentBrowserFromPush(deps?: {
     const storedId = readStoredSubscriptionId(storage);
     const subscription = await getSub();
 
-    if (storedId) {
-        await fetchFn(`/api/push/subscriptions/${encodeURIComponent(storedId)}`, {
-            method: "DELETE",
-            credentials: "same-origin",
-        }).catch(() => undefined);
-    } else if (subscription?.endpoint) {
-        await fetchFn("/api/push/subscriptions", {
-            method: "DELETE",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ endpoint: subscription.endpoint }),
-        }).catch(() => undefined);
-    }
+    const serverRevocation = (async () => {
+        if (storedId) {
+            await fetchFn(`/api/push/subscriptions/${encodeURIComponent(storedId)}`, {
+                method: "DELETE",
+                credentials: "same-origin",
+            });
+        } else if (subscription?.endpoint) {
+            await fetchFn("/api/push/subscriptions", {
+                method: "DELETE",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ endpoint: subscription.endpoint }),
+            });
+        }
+    })().catch(() => undefined);
 
     if (subscription) {
         await subscription.unsubscribe().catch(() => undefined);
     }
 
     writeStoredSubscriptionId(storage, null);
+    await serverRevocation;
 }
 
 export async function reconcilePushSubscriptionForAuthenticatedUser(deps?: {

@@ -213,7 +213,6 @@ export async function revokePushSubscriptionForUser(
     now: Date = new Date(),
 ): Promise<{ revoked: boolean; subscriptionId?: string; cancelledPendingJobs: number }> {
     const store = await resolveStore(storeOverride);
-    await store.ensureIndexes?.();
 
     const endpointHash = input.endpoint ? hashPushEndpoint(input.endpoint) : undefined;
     const owned = await store.findOwnedByUser(input.userDid, {
