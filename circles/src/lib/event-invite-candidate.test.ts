@@ -4,6 +4,8 @@ import { test } from "node:test";
 // @ts-expect-error Bun's runtime mock API is available when this test is run with `bun test`.
 import { mock } from "bun:test";
 import { ObjectId } from "mongodb";
+import { formatEventOccurrenceId } from "@/lib/event-occurrence";
+import type { EventInvitation, EventOccurrenceRsvpStatus, EventRsvp } from "@/models/models";
 
 const circleId = new ObjectId().toString();
 const otherCircleId = new ObjectId().toString();
@@ -31,6 +33,11 @@ const sensitiveProfile = {
 };
 
 let profileProjection: unknown;
+let roster: {
+    people: { did: string; name: string; picture: { url: string; originalName: string }; email: string }[];
+    invitations: Pick<EventInvitation, "userDid" | "status">[];
+    rsvps: Pick<EventRsvp, "userDid" | "status">[];
+} | undefined;
 
 const actionState: {
     userDid: string | null;
@@ -80,21 +87,16 @@ mock.module("@/lib/auth/auth", () => ({
         );
     },
 }));
-mock.module("@/lib/data/constants", () => ({
-    getPostViewFeature: () => ({ handle: "view", module: "feed", defaultUserGroups: ["everyone"] }),
-    features: {
-        events: {
-            view: {
-                handle: "view",
-                module: "events",
-                defaultUserGroups: ["admins", "moderators", "members", "everyone"],
-            },
-            review: { handle: "review", module: "events", defaultUserGroups: ["admins", "moderators"] },
-            moderate: { handle: "moderate", module: "events", defaultUserGroups: ["admins"] },
-        },
-    },
-}));
 mock.module("@/lib/data/db", () => ({
+    getDb: async () => ({
+        collection: (name: string) => {
+            assert.equal(name, "eventGuestInvitations");
+            return {
+                createIndexes: async () => [],
+                find: () => cursor([{ email: "guest@example.test", status: "going", sentAt: new Date() }]),
+            };
+        },
+    }),
     Members: {
         find: () => {
             actionState.candidateQueryCalls++;
@@ -120,10 +122,34 @@ mock.module("@/lib/data/db", () => ({
     EventOccurrences: {
         findOne: async () => (actionState.occurrenceCancelled ? { status: "cancelled" } : null),
     },
-    EventOccurrenceRsvps: { find: () => cursor(actionState.occurrenceRsvps) },
-    EventRsvps: { find: () => cursor([]) },
-    EventOccurrenceInvitations: { find: () => cursor([]) },
-    EventInvitations: {},
+    EventOccurrenceRsvps: {
+        find: () => cursor(actionState.occurrenceRsvps),
+        findOne: async ({ userDid }: { userDid: string }) =>
+            actionState.occurrenceRsvps.find((rsvp) => rsvp.userDid === userDid) ?? null,
+    },
+    EventRsvps: { find: () => cursor(roster?.rsvps ?? []) },
+    EventOccurrenceInvitations: {
+        find: ({ userDid }: { userDid?: string }) =>
+            cursor(
+                userDid === actionState.userDid &&
+                actionState.event?.isRecurringInstance &&
+                actionState.event?.userInvitationStatus
+                    ? [{ circleId, seriesId: actionState.event.seriesId, occurrenceKey: actionState.event.occurrenceKey }]
+                    : [],
+            ),
+    },
+    EventInvitations: {
+        find: ({ userDid }: { userDid?: string }) => {
+            if (roster) return cursor(roster.invitations);
+            return cursor(
+                userDid === actionState.userDid &&
+                !actionState.event?.isRecurringInstance &&
+                actionState.event?.userInvitationStatus
+                    ? [{ circleId, eventId: String(actionState.event._id), status: actionState.event.userInvitationStatus }]
+                    : [],
+            );
+        },
+    },
     Feeds: {},
     Posts: {},
     Comments: {},
@@ -150,17 +176,19 @@ mock.module("@/lib/data/feed", () => ({
     updatePost: async () => undefined,
 }));
 mock.module("@/lib/data/circle", () => ({
+    getCircleById: async (id: string) => actionState.circles[id] ?? null,
+    isCirclePublished: () => true,
     getCircleByHandle: async () => actionState.routeCircle,
     ensureModuleIsEnabledOnCircle: async () => undefined,
     getCirclesBySearchQuery: async () => [],
     getDiscoverableCirclesBySearchQuery: async () => [],
-    getCirclesByDids: async () => [],
+    getCirclesByDids: async (dids: string[]) => roster?.people.filter((person) => dids.includes(person.did)) ?? [],
     getCirclesByIds: async (ids: string[]) =>
         ids.flatMap((id) => (actionState.circles[id] ? [actionState.circles[id]] : [])),
 }));
 mock.module("@/lib/data/user", () => ({
     getUserByDid: async () => null,
-    getUserPrivate: async () => null,
+    getUserPrivate: async (did: string) => ({ did }),
     getPrivateUserByDid: async () => null,
     updateUser: async () => undefined,
     getUserByHandle: async () => null,
@@ -204,8 +232,14 @@ mock.module("@/lib/data/event", () => ({
     inviteUsersToEvent: async () => undefined,
 }));
 mock.module("@/lib/data/eventRsvp", () => ({
-    upsertRsvp: async () => undefined,
-    cancelRsvp: async () => undefined,
+    upsertRsvp: async (_eventId: string, _circleId: string, _did: string, status: EventRsvp["status"]) => {
+        actionState.event.userRsvpStatus = status;
+        return true;
+    },
+    cancelRsvp: async () => {
+        actionState.event.userRsvpStatus = "none";
+        return true;
+    },
     listAttendees: async () => [],
     listAttendeesWithDetails: async () => [],
 }));
@@ -224,7 +258,16 @@ mock.module("@/lib/data/notifications", () => ({
     notifyEventOccurrenceInvitation: async () => undefined,
 }));
 mock.module("@/lib/data/eventOccurrence", () => ({ cancelEventOccurrence: async () => undefined }));
-mock.module("@/lib/data/eventOccurrenceRsvp", () => ({ upsertEventOccurrenceRsvp: async () => undefined }));
+mock.module("@/lib/data/eventOccurrenceRsvp", () => ({
+    upsertEventOccurrenceRsvp: async (_seriesId: string, _key: number, userDid: string, status: EventOccurrenceRsvpStatus) => {
+        actionState.occurrenceRsvps = [
+            ...actionState.occurrenceRsvps.filter((rsvp) => rsvp.userDid !== userDid),
+            { userDid, status },
+        ];
+        actionState.event.userRsvpStatus = status;
+        return true;
+    },
+}));
 mock.module("@/lib/data/eventOccurrenceInvitation", () => ({ upsertEventOccurrenceInvitation: async () => undefined }));
 mock.module("@/lib/data/circle-lifecycle-policy", () => ({
     getCircleModerationStatus: (candidateCircle?: any) => candidateCircle?.moderationStatus ?? "active",
@@ -262,6 +305,13 @@ const {
     getEventInviteCandidatesAction,
     getEventCircleMemberInviteCandidatesAction,
     getEventOccurrenceSeriesParticipantCandidatesAction,
+    getPendingEventInvitationsAction,
+    getInvitedUsersAction,
+    rsvpEventAction,
+    rsvpEventWithOptionsAction,
+    cancelRsvpAction,
+    rsvpEventOccurrenceAction,
+    cancelEventOccurrenceRsvpAction,
 } = await import("@/app/circles/[handle]/events/actions");
 
 const circle = {
@@ -853,4 +903,111 @@ test("invite UI uses the DTO, selects by DID, renders source labels, and retains
     assert.match(modal, /getEventCircleMemberInviteCandidatesAction/);
     assert.match(modal, /selectedByDid\.set\(member\.did, member\)/);
     assert.match(modal, /inviteUsersToEventAction/);
+});
+
+test("a one-off invitation leaves Awaiting response after a decline and supports later RSVP changes", async () => {
+    resetActionState({
+        eventOverrides: {
+            userInvitationStatus: "pending",
+            userRsvpStatus: "none",
+            endAt: new Date(Date.now() + 86_400_000),
+        },
+    });
+    actionState.routeCircle.enabledModules = ["events"];
+    const eventId = String(actionState.event._id);
+    assert.deepEqual((await getPendingEventInvitationsAction()).map(({ id }) => id), [eventId]);
+
+    assert.deepEqual(await cancelRsvpAction("primary", eventId), { success: true, message: "Invitation declined" });
+    assert.equal(actionState.event.userRsvpStatus, "cancelled");
+    assert.deepEqual(await getPendingEventInvitationsAction(), []);
+
+    assert.equal((await rsvpEventAction("primary", eventId, "interested")).success, true);
+    assert.equal(actionState.event.userRsvpStatus, "interested");
+    assert.equal((await rsvpEventWithOptionsAction("primary", eventId, "going", { isPublic: false })).success, true);
+    assert.equal(actionState.event.userRsvpStatus, "going");
+    assert.deepEqual(await getPendingEventInvitationsAction(), []);
+
+    delete actionState.event.userInvitationStatus;
+    assert.deepEqual(await cancelRsvpAction("primary", eventId), { success: true, message: "RSVP cancelled" });
+    assert.equal(actionState.event.userRsvpStatus, "none", "ordinary cancellation still removes the response");
+});
+
+test("a recurring meeting invitation uses its occurrence response and is changeable after a decline", async () => {
+    resetActionState({
+        eventOverrides: {
+            seriesId: circleId,
+            occurrenceKey,
+            isRecurringInstance: true,
+            userInvitationStatus: "pending",
+            userRsvpStatus: "none",
+            endAt: new Date(Date.now() + 86_400_000),
+        },
+    });
+    actionState.routeCircle.enabledModules = ["events"];
+    const id = formatEventOccurrenceId(circleId, new Date(occurrenceKey));
+    assert.deepEqual((await getPendingEventInvitationsAction()).map(({ id }) => id), [id]);
+
+    assert.equal((await cancelEventOccurrenceRsvpAction("primary", circleId, occurrenceKey)).success, true);
+    assert.ok(actionState.occurrenceRsvps.some((rsvp) => rsvp.userDid === actionState.userDid && rsvp.status === "none"));
+    assert.deepEqual(await getPendingEventInvitationsAction(), []);
+
+    for (const status of ["interested", "going"] as const) {
+        assert.equal((await rsvpEventOccurrenceAction("primary", circleId, occurrenceKey, status)).success, true);
+        assert.equal(actionState.event.userRsvpStatus, status);
+        assert.deepEqual(await getPendingEventInvitationsAction(), []);
+    }
+});
+
+test("invitee responses come from existing RSVPs and are visible only to event managers", async () => {
+    resetActionState({ userDid: "did:creator" });
+    const statuses = ["pending", "going", "interested", "cancelled", "declined", "waitlist"] as const;
+    const people = statuses.map((status) => ({
+        did: `did:example:${status}`,
+        name: `Member ${status}`,
+        picture: { url: `https://example.test/${status}.png`, originalName: "private-file-name" },
+        email: "private@example.test",
+    }));
+    roster = {
+        people,
+        invitations: statuses.map((status, index) => ({
+            userDid: people[index].did,
+            status: status === "declined" ? "declined" : status === "interested" ? "accepted" : "pending",
+        })),
+        rsvps: [
+            { userDid: people[1].did, status: "going" },
+            { userDid: people[2].did, status: "interested" },
+            { userDid: people[3].did, status: "cancelled" },
+            { userDid: people[5].did, status: "waitlist" },
+        ],
+    };
+    try {
+        const id = String(actionState.event._id);
+        const manager = await getInvitedUsersAction("primary", id, true);
+        assert.equal(manager.success, true);
+        assert.deepEqual(manager.users.map((user) => user.response), [
+            "pending", "going", "interested", "cancelled", "cancelled", "interested",
+        ]);
+        assert.deepEqual(manager.users[0].picture, { url: people[0].picture.url });
+        assert.equal("email" in manager.users[0], false);
+        assert.deepEqual(manager.guests, [{ email: "guest@example.test", status: "going", deliveryConfirmed: true }]);
+
+        actionState.userDid = "did:visitor";
+        const visitor = await getInvitedUsersAction("primary", id, true);
+        assert.equal(visitor.users.length, people.length);
+        assert.ok(visitor.users.every((user) => !("response" in user)));
+        assert.deepEqual(visitor.guests, []);
+
+        actionState.routeCircle = actionState.circles[otherCircleId];
+        assert.deepEqual(await getInvitedUsersAction("secondary", id, true), { success: false, users: [], guests: [] });
+
+        actionState.routeCircle = actionState.circles[circleId];
+        actionState.event.isRecurringInstance = true;
+        assert.deepEqual(
+            await getInvitedUsersAction("primary", id, true),
+            { success: false, users: [], guests: [] },
+            "an occurrence read must not expose the series invitees",
+        );
+    } finally {
+        roster = undefined;
+    }
 });

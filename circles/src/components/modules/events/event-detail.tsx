@@ -20,7 +20,7 @@ import {
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import ImageCarousel from "@/components/ui/image-carousel";
-import { Calendar, MapPin, Clock, X } from "lucide-react";
+import { Calendar, Download, MapPin, Clock, X } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { MapDisplay } from "@/components/map/map";
 import type { Circle, Media } from "@/models/models";
@@ -60,11 +60,13 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { shouldShowCancelEventOccurrence } from "@/lib/event-occurrence";
+import { dispatchNotificationRefresh } from "@/lib/client/notification-events";
 
 type Props = {
     circle?: Circle;
     circleHandle: string;
     event: EventDisplay;
+    guestAttendeeNames?: string[];
     canEdit?: boolean;
     canReview?: boolean;
     canModerate?: boolean;
@@ -95,6 +97,7 @@ export default function EventDetail({
     circle,
     circleHandle,
     event,
+    guestAttendeeNames = [],
     canEdit,
     canReview,
     canModerate,
@@ -117,6 +120,7 @@ export default function EventDetail({
     const [isCancelEventOpen, setCancelEventOpen] = useState(false);
     const [isDeleteEventOpen, setDeleteEventOpen] = useState(false);
     const compact = !!isPreview;
+    const attendeeCount = (event.attendees ?? 0) + guestAttendeeNames.length;
     const [hideUpdating, setHideUpdating] = useState(false);
     const eventId = ((event as any)._id?.toString?.() || (event as any)._id || "") as string;
     const hiddenCancelledIds = user?.hiddenCancelledEventIds || [];
@@ -130,6 +134,11 @@ export default function EventDetail({
     const isSeriesCancelled = event.stage === "cancelled";
     const isOccurrenceCancelled = event.isOccurrenceCancelled === true;
     const isCancelled = isSeriesCancelled || isOccurrenceCancelled;
+    const calendarEventId = event.occurrenceId ?? eventId;
+    const calendarDownloadUrl =
+        event.stage === "open" && !isCancelled && circleHandle && calendarEventId
+            ? `/circles/${encodeURIComponent(circleHandle)}/events/${encodeURIComponent(calendarEventId)}/ics`
+            : undefined;
     const showCancelOccurrence = shouldShowCancelEventOccurrence(event, Boolean(canEdit));
     const isRecurringOccurrence = Boolean(
         event.isRecurringInstance && event.seriesId && event.occurrenceKey !== undefined,
@@ -193,6 +202,7 @@ export default function EventDetail({
                 : await rsvpEventAction(circleHandle, (event as any)._id?.toString?.() || "", status);
             if (res.success) {
                 toast({ title: "RSVP updated" });
+                dispatchNotificationRefresh({ reason: "event-rsvp-updated" });
                 router.refresh();
             } else {
                 toast({ title: "Error", description: res.message || "Failed to RSVP", variant: "destructive" });
@@ -200,13 +210,16 @@ export default function EventDetail({
         });
     };
 
+    const hasInvitation = event.stage === "open" && !!event.userInvitationStatus;
+
     const onCancelRsvp = () => {
         startTransition(async () => {
             const res = isRecurringOccurrence
                 ? await cancelEventOccurrenceRsvpAction(circleHandle, event.seriesId!, event.occurrenceKey!)
                 : await cancelRsvpAction(circleHandle, (event as any)._id?.toString?.() || "");
             if (res.success) {
-                toast({ title: "RSVP cancelled" });
+                toast({ title: hasInvitation ? "Invitation declined" : "RSVP cancelled" });
+                dispatchNotificationRefresh({ reason: "event-rsvp-updated" });
                 router.refresh();
             } else {
                 toast({ title: "Error", description: res.message || "Failed to cancel RSVP", variant: "destructive" });
@@ -223,6 +236,34 @@ export default function EventDetail({
     };
 
     const renderRsvpControls = () => {
+        if (hasInvitation) {
+            const { userRsvpStatus, userInvitationStatus } = event;
+            const selected =
+                userRsvpStatus === "going" || userRsvpStatus === "interested"
+                    ? userRsvpStatus
+                    : userRsvpStatus === "cancelled" || userInvitationStatus === "declined"
+                      ? "cancelled"
+                      : undefined;
+            const choices = [
+                ["going", "Attending", onGoing],
+                ["interested", "Interested", () => onRsvp("interested")],
+                ["cancelled", "Not interested", onCancelRsvp],
+            ] as const;
+            return choices.map(([status, label, onSelect]) => (
+                <Button
+                    key={status}
+                    type="button"
+                    size="sm"
+                    variant={selected === status ? "default" : "outline"}
+                    aria-pressed={selected === status}
+                    disabled={isPending}
+                    onClick={onSelect}
+                >
+                    {label}
+                </Button>
+            ));
+        }
+
         if (!isRecurringOccurrence) {
             if (event.userRsvpStatus === "going") {
                 return (
@@ -494,20 +535,41 @@ export default function EventDetail({
                         </div>
                     )}
 
-                    <a
-                        className="absolute bottom-2 right-2 z-10"
-                        href={googleCalendarUrl(event)}
-                        target="_blank"
-                        rel="noreferrer"
-                    >
+                    <div className="absolute bottom-2 right-2 z-10 flex gap-2">
                         <Button
+                            asChild
                             size="icon"
                             variant="ghost"
                             className="rounded-full bg-black/30 text-white hover:bg-black/50"
                         >
-                            <Calendar className="h-4 w-4" />
+                            <a
+                                href={googleCalendarUrl(event)}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label="Add to Google Calendar"
+                                title="Add to Google Calendar"
+                            >
+                                <Calendar className="h-4 w-4" />
+                            </a>
                         </Button>
-                    </a>
+                        {calendarDownloadUrl && (
+                            <Button
+                                asChild
+                                size="icon"
+                                variant="ghost"
+                                className="rounded-full bg-black/30 text-white hover:bg-black/50"
+                            >
+                                <a
+                                    href={calendarDownloadUrl}
+                                    download
+                                    aria-label="Download calendar file (.ics)"
+                                    title="Download calendar file (.ics)"
+                                >
+                                    <Download className="h-4 w-4" />
+                                </a>
+                            </Button>
+                        )}
+                    </div>
                 </div>
 
                 <div className="px-4">
@@ -574,7 +636,7 @@ export default function EventDetail({
                             <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
                         )}
                         <div className="mt-2 text-xs text-muted-foreground">
-                            Attendees (going): {event.attendees ?? 0}
+                            Attendees (going): {attendeeCount}
                         </div>
                     </div>
                 </div>
@@ -609,6 +671,7 @@ export default function EventDetail({
                     eventId={event._id!.toString()}
                     open={isInviteModalOpen}
                     onOpenChange={setInviteModalOpen}
+                    event={event}
                 />
                 <RsvpDialog
                     circleHandle={circleHandle}
@@ -691,9 +754,18 @@ export default function EventDetail({
                     </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                    <a href={googleCalendarUrl(event)} target="_blank" rel="noreferrer">
-                        <Button variant="outline">Add to Google Calendar</Button>
-                    </a>
+                    <Button asChild variant="outline">
+                        <a href={googleCalendarUrl(event)} target="_blank" rel="noreferrer">
+                            Add to Google Calendar
+                        </a>
+                    </Button>
+                    {calendarDownloadUrl && (
+                        <Button asChild variant="outline">
+                            <a href={calendarDownloadUrl} download>
+                                Download calendar file (.ics)
+                            </a>
+                        </Button>
+                    )}
                     {canEdit && (event.stage === "draft" || event.stage === "open") && (
                         <Button
                             variant="outline"
@@ -858,7 +930,11 @@ export default function EventDetail({
                 </div>
 
                 <div className="space-y-4">
-                    <div className="rounded-lg border bg-white/70 p-5 shadow-sm">
+                    <div
+                        id="event-rsvp"
+                        tabIndex={-1}
+                        className="scroll-mt-24 rounded-lg border bg-white/70 p-5 shadow-sm"
+                    >
                         <div className="mb-2 text-sm font-medium text-muted-foreground">RSVP</div>
                         {isRecurringOccurrence && !isOccurrenceCancelled && (
                             <Badge variant="outline" className="mb-3 border-sky-300 bg-sky-50 text-sky-800">
@@ -873,23 +949,26 @@ export default function EventDetail({
                             <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
                         )}
                         <div className="mt-3 text-sm text-muted-foreground">
-                            Attendees (going): {event.attendees ?? 0}
+                            Attendees (going): {attendeeCount}
                         </div>
                     </div>
-                    {!isRecurringOccurrence && (
-                        <AttendeesList circleHandle={circleHandle} eventId={event._id!.toString()} />
-                    )}
+                    <AttendeesList
+                        circleHandle={circleHandle}
+                        eventId={isRecurringOccurrence ? undefined : eventId}
+                        guestNames={guestAttendeeNames}
+                    />
                     {isRecurringOccurrence && canInvite ? (
                         <OccurrenceInviteeList
                             circleHandle={circleHandle}
                             seriesId={event.seriesId!}
                             occurrenceKey={event.occurrenceKey!}
                         />
-                    ) : event.invitations && event.invitations.length > 0 ? (
+                    ) : canInvite || (event.invitations && event.invitations.length > 0) ? (
                         <InvitedUserList
-                            userDids={event.invitations}
+                            userDids={event.invitations ?? []}
                             circleHandle={circleHandle}
                             eventId={event._id!.toString()}
+                            canInvite={canInvite}
                         />
                     ) : null}
                     <EventTasksPanel circleHandle={circleHandle} eventId={event._id!.toString()} />
@@ -901,6 +980,7 @@ export default function EventDetail({
                 eventId={event._id!.toString()}
                 open={isInviteModalOpen}
                 onOpenChange={setInviteModalOpen}
+                event={event}
             />
             {isRecurringOccurrence && event.occurrenceId && (
                 <OccurrenceInviteModal
@@ -910,6 +990,7 @@ export default function EventDetail({
                     occurrenceId={event.occurrenceId}
                     seriesTitle={event.title}
                     occurrenceLabel={`${startFmt}${endFmt ? ` – ${endFmt}` : ""}`}
+                    event={event}
                     open={isOccurrenceInviteModalOpen}
                     onOpenChange={setOccurrenceInviteModalOpen}
                 />

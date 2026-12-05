@@ -68,6 +68,11 @@ import {
     notifyEventStatusChanged,
 } from "@/lib/data/eventNotifications";
 import { inviteUsersToEvent } from "@/lib/data/event";
+import {
+    emailNewEventInvitation,
+    insertEventInvitation,
+    listPendingEventInvitations,
+} from "@/lib/data/event-invitations";
 import { resolveFeedActionViewerDid } from "@/lib/data/post-access-policy";
 import {
     addEventCommentWithDependencies,
@@ -90,7 +95,14 @@ import {
 import { notifyEventInvitation, notifyEventOccurrenceInvitation } from "@/lib/data/notifications";
 import { cancelEventOccurrence } from "@/lib/data/eventOccurrence";
 import { upsertEventOccurrenceRsvp } from "@/lib/data/eventOccurrenceRsvp";
-import { formatEventOccurrenceId, isGeneratedEventOccurrence, isValidEventOccurrenceKey } from "@/lib/event-occurrence";
+import {
+    formatEventOccurrenceId,
+    isGeneratedEventOccurrence,
+    isValidEventOccurrenceKey,
+    parseEventOccurrenceId,
+} from "@/lib/event-occurrence";
+import { listGuestInvitees, sendGuestInvitations } from "@/lib/data/event-guest-invitations";
+import type { EventGuestInviteeRow } from "@/lib/event-guest-invitation";
 import { upsertEventOccurrenceInvitation } from "@/lib/data/eventOccurrenceInvitation";
 import {
     getEffectiveEventOccurrenceParticipants,
@@ -136,8 +148,12 @@ type GetEventsActionResult = {
     events: EventDisplay[];
 };
 
+type InviteeProfile = Pick<EventInviteCandidateDto, "did" | "name" | "handle" | "picture">;
+
 type GetInvitedUsersActionResult = {
-    users: Circle[];
+    success: boolean;
+    users: (InviteeProfile & { response?: "pending" | "going" | "interested" | "cancelled" })[];
+    guests: EventGuestInviteeRow[];
 };
 
 export type EventOccurrenceInviteeRow = {
@@ -165,7 +181,7 @@ type GetCircleMemberInviteCandidatesActionResult = {
 type ResolveExternalEventInviteActionResult = {
     success: boolean;
     message?: string;
-    user?: Pick<Circle, "_id" | "did" | "name" | "handle" | "picture" | "circleType">;
+    user?: InviteeProfile;
 };
 
 type GetCirclesBySearchQueryActionResult = {
@@ -385,27 +401,23 @@ async function resolveEventOccurrenceRsvpTarget(
         return { success: false as const, message: "Not authorized to RSVP" };
     }
 
-    const event = await getEventById(seriesId, userDid);
-    if (!event) return { success: false as const, message: "Event not found" };
-    if (!event.recurrence) return { success: false as const, message: "This event is not recurring" };
+    const originalStartAt = new Date(occurrenceKey);
+    const occurrenceId = formatEventOccurrenceId(seriesId, originalStartAt);
+    const event = await getEventById(occurrenceId, userDid);
+    if (!event?.isRecurringInstance) return { success: false as const, message: "Event occurrence not found" };
     if (event.stage === "cancelled") return { success: false as const, message: "This event is cancelled" };
     if (!isRouteCircleEventHost(circle._id!.toString(), event)) {
         return { success: false as const, message: "This event is not hosted by this circle" };
     }
 
-    const originalStartAt = new Date(occurrenceKey);
-    if (!isGeneratedEventOccurrence({ startAt: event.startAt, recurrence: event.recurrence }, originalStartAt)) {
-        return { success: false as const, message: "This occurrence is not part of the recurring series" };
-    }
-    const occurrence = await EventOccurrences.findOne({ seriesId, occurrenceKey });
-    if (occurrence?.status === "cancelled") {
+    if (event.isOccurrenceCancelled) {
         return { success: false as const, message: "This occurrence is cancelled" };
     }
 
     return {
         success: true as const,
         event,
-        occurrenceId: formatEventOccurrenceId(seriesId, originalStartAt),
+        occurrenceId,
     };
 }
 
@@ -632,6 +644,11 @@ export async function getEventsAction(
         console.error("Error in getEventsAction:", error);
         return defaultResult;
     }
+}
+
+export async function getPendingEventInvitationsAction() {
+    const userDid = await getAuthenticatedUserDid();
+    return userDid ? listPendingEventInvitations(userDid) : [];
 }
 
 /**
@@ -1691,12 +1708,15 @@ export async function cancelRsvpAction(
             return { success: false, message: "Event not found" };
         }
 
-        const ok = await cancelRsvp(eventId, userDid);
+        const declineInvitation = event.stage === "open" && !event.isRecurringInstance && !!event.userInvitationStatus;
+        const ok = declineInvitation
+            ? await upsertRsvp(String(event._id), circle._id!.toString(), userDid, "cancelled", undefined, false)
+            : await cancelRsvp(eventId, userDid);
         if (!ok) return { success: false, message: "Failed to cancel RSVP" };
 
         revalidatePath(`/circles/${circleHandle}/events`);
         revalidatePath(`/circles/${circleHandle}/events/${eventId}`);
-        return { success: true, message: "RSVP cancelled" };
+        return { success: true, message: declineInvitation ? "Invitation declined" : "RSVP cancelled" };
     } catch (error) {
         console.error("Error cancelling RSVP:", error);
         return { success: false, message: "Failed to cancel RSVP" };
@@ -1943,6 +1963,8 @@ export async function inviteUsersToEventOccurrenceAction(
         let newlyInvited = 0;
         let updatedAndResent = 0;
         let alreadyInvitedNotResent = 0;
+        const emails: Promise<void>[] = [];
+        const circleId = target.circle._id!.toString();
         for (const { recipientDid, invitedUser } of resolvedRecipients) {
             const result = await upsertEventOccurrenceInvitation(
                 {
@@ -1951,7 +1973,7 @@ export async function inviteUsersToEventOccurrenceAction(
                     userDid: recipientDid,
                     message: normalizedMessage,
                     invitedBy: actorDid,
-                    circleId: target.circle._id!.toString(),
+                    circleId,
                 },
                 { resendExisting: options.resendExisting === true },
             );
@@ -1960,10 +1982,12 @@ export async function inviteUsersToEventOccurrenceAction(
                 continue;
             }
 
-            if (result.status === "inserted") newlyInvited++;
-            else updatedAndResent++;
+            if (result.status === "inserted") {
+                newlyInvited++;
+                emails.push(emailNewEventInvitation(target.occurrenceId, circleId, invitedUser));
+            } else updatedAndResent++;
             await notifyEventOccurrenceInvitation(
-                target.event,
+                circleId,
                 target.occurrenceId,
                 target.occurrenceStart,
                 target.occurrenceEnd,
@@ -1972,6 +1996,7 @@ export async function inviteUsersToEventOccurrenceAction(
                 normalizedMessage,
             );
         }
+        await Promise.all(emails);
 
         revalidatePath(`/circles/${circleHandle}/events/${target.occurrenceId}`);
         return {
@@ -1992,32 +2017,35 @@ export async function getEventOccurrenceInviteesAction(
     circleHandle: string,
     seriesId: string,
     occurrenceKey: number,
-): Promise<{ rows: EventOccurrenceInviteeRow[] }> {
+): Promise<{ rows: EventOccurrenceInviteeRow[]; guests: EventGuestInviteeRow[] }> {
+    const empty = { rows: [], guests: [] };
     try {
         const userDid = await getAuthenticatedUserDid();
-        if (!userDid || !ObjectId.isValid(seriesId) || !isValidEventOccurrenceKey(occurrenceKey)) return { rows: [] };
+        if (!userDid || !ObjectId.isValid(seriesId) || !isValidEventOccurrenceKey(occurrenceKey)) return empty;
 
         const circle = await getCircleByHandle(circleHandle);
-        if (!circle) return { rows: [] };
+        if (!circle) return empty;
         const occurrenceId = formatEventOccurrenceId(seriesId, new Date(occurrenceKey));
         const event = await getEventById(occurrenceId, userDid);
         if (!event || !isRouteCircleEventHost(circle._id!.toString(), event) || event.isOccurrenceCancelled) {
-            return { rows: [] };
+            return empty;
         }
         if (!(await canManageEvent(userDid, event))) {
-            return { rows: [] };
+            return empty;
         }
 
-        const [seriesInvitations, occurrenceInvitations, rsvps] = await Promise.all([
+        const [seriesInvitations, occurrenceInvitations, rsvps, guests] = await Promise.all([
             EventInvitations.find({ eventId: seriesId }).toArray(),
             EventOccurrenceInvitations.find({ seriesId, occurrenceKey }).toArray(),
             EventOccurrenceRsvps.find({ seriesId, occurrenceKey }).toArray(),
+            listGuestInvitees(new ObjectId(seriesId).toHexString(), occurrenceKey),
         ]);
         const records = mergeEventOccurrenceInvitees(seriesInvitations, occurrenceInvitations, rsvps);
         const users = await getCirclesByDids(records.map((record) => record.userDid));
         const usersByDid = new Map(users.map((user) => [user.did, user]));
 
         return {
+            guests,
             rows: records.flatMap((record) => {
                 const user = usersByDid.get(record.userDid);
                 return user ? [{ ...record, user }] : [];
@@ -2025,7 +2053,7 @@ export async function getEventOccurrenceInviteesAction(
         };
     } catch (error) {
         console.error("Error loading event occurrence invitees:", error);
-        return { rows: [] };
+        return empty;
     }
 }
 
@@ -2051,6 +2079,9 @@ export async function inviteUsersToEventAction(
 
         const event = await getEventById(eventId, userDid);
         if (!event) return { success: false, message: "Event not found" };
+        if (event.stage !== "open" || event.isRecurringInstance) {
+            return { success: false, message: "Invitations can only be sent for open events" };
+        }
         await assertEventHostCirclesWritable(event);
         if (!isRouteCircleEventHost(circle._id!.toString(), event)) {
             return { success: false, message: "This event is not hosted by this circle" };
@@ -2059,13 +2090,52 @@ export async function inviteUsersToEventAction(
             return { success: false, message: "Not authorized to invite users to this event" };
         }
 
-        await inviteUsersToEvent(eventId, circle._id!.toString(), recipientValidation.recipients, user);
+        await inviteUsersToEvent(String(event._id), circle._id!.toString(), recipientValidation.recipients, user);
 
         revalidatePath(`/circles/${circleHandle}/events/${eventId}`);
         return { success: true, message: "Invitations sent" };
     } catch (error) {
         console.error("Error inviting users to event:", error);
         return { success: false, message: "Failed to send invitations" };
+    }
+}
+
+export async function inviteEventGuestsAction(
+    circleHandle: string,
+    eventId: string,
+    recipients: string[],
+    previewKey: string,
+) {
+    const unavailable = { success: false as const, message: "This event is unavailable for guest invitations." };
+    try {
+        const userDid = await getAuthenticatedUserDid();
+        if (!userDid) return unavailable;
+        const occurrence = parseEventOccurrenceId(eventId);
+        const targetId = occurrence?.seriesId ?? eventId;
+        if (!ObjectId.isValid(targetId)) return unavailable;
+        const circle = await getCircleByHandle(circleHandle);
+        if (!circle?._id || !(await isAuthorized(userDid, String(circle._id), features.events.view))) return unavailable;
+        const event = await getEventById(eventId, userDid);
+        const circleId = String(circle._id);
+        if (!event || !isRouteCircleEventHost(circleId, event) || !(await canManageEvent(userDid, event))) {
+            return unavailable;
+        }
+        await assertEventHostCirclesWritable(event);
+        const result = await sendGuestInvitations(
+            { eventId: new ObjectId(targetId).toHexString(), occurrenceKey: occurrence?.occurrenceKey ?? null, circleId },
+            userDid,
+            recipients,
+            previewKey,
+        );
+        if (result.success) revalidatePath(`/circles/${circleHandle}/events/${eventId}`);
+        return result;
+    } catch {
+        // Invitation data and request details may contain private guest information.
+        console.error("Could not complete guest invitations");
+        return {
+            success: false as const,
+            message: "Could not complete the guest invitations. Check the invitation list before trying again.",
+        };
     }
 }
 
@@ -2103,6 +2173,9 @@ async function resolveExternalInviteTarget(
     if (!event || !isRouteCircleEventHost(circle._id!.toString(), event)) {
         return { success: false, message: "Event not found" };
     }
+    if (event.stage !== "open" || event.isRecurringInstance) {
+        return { success: false, message: "Invitations can only be sent for open events" };
+    }
 
     if (!(await canManageEvent(userDid, event))) {
         return { success: false, message: EXTERNAL_EVENT_INVITE_ERRORS.unauthorized };
@@ -2123,9 +2196,13 @@ async function resolveExternalInviteTarget(
         return { success: false, message: EXTERNAL_EVENT_INVITE_ERRORS.cannotInvite };
     }
 
+    const canonicalEventId = String(event._id);
     const [existingInvitation, existingRsvp] = await Promise.all([
-        EventInvitations.findOne({ eventId, userDid: targetDid }, { projection: { _id: 1 } }),
-        EventRsvps.findOne({ eventId, userDid: targetDid, status: { $ne: "cancelled" } }, { projection: { _id: 1 } }),
+        EventInvitations.findOne({ eventId: canonicalEventId, userDid: targetDid }, { projection: { _id: 1 } }),
+        EventRsvps.findOne(
+            { eventId: canonicalEventId, userDid: targetDid, status: { $ne: "cancelled" } },
+            { projection: { _id: 1 } },
+        ),
     ]);
 
     const profileError = getExternalEventInviteProfileError({
@@ -2155,12 +2232,10 @@ export async function resolveExternalEventInviteAction(
         return {
             success: true,
             user: {
-                _id: resolved.target._id?.toString(),
-                did: resolved.target.did,
-                name: resolved.target.name,
+                did: resolved.target.did!,
+                name: resolved.target.name || resolved.target.handle || "Member",
                 handle: resolved.target.handle,
-                picture: resolved.target.picture,
-                circleType: resolved.target.circleType,
+                ...(resolved.target.picture?.url ? { picture: { url: resolved.target.picture.url } } : {}),
             },
         };
     } catch (error) {
@@ -2173,39 +2248,32 @@ export async function inviteExternalUserToEventAction(
     circleHandle: string,
     eventId: string,
     input: string,
-): Promise<{ success: boolean; message?: string; user?: Circle }> {
+    expectedDid: string,
+): Promise<{ success: boolean; message?: string }> {
     try {
         const resolved = await resolveExternalInviteTarget(circleHandle, eventId, input);
         if (!resolved.success) {
             return resolved;
         }
+        if (resolved.target.did !== expectedDid) {
+            return { success: false, message: "This profile changed. Find the member again before sending." };
+        }
         await assertEventHostCirclesWritable(resolved.event);
 
-        const now = new Date();
-        const insertResult = await EventInvitations.updateOne(
-            { eventId, userDid: resolved.target.did },
-            {
-                $setOnInsert: {
-                    eventId,
-                    circleId: resolved.circle._id!.toString(),
-                    userDid: resolved.target.did!,
-                    status: "pending",
-                    createdAt: now,
-                    updatedAt: now,
-                },
-            },
-            { upsert: true },
-        );
-
-        if (insertResult.upsertedCount === 0) {
+        const circleId = resolved.circle._id!.toString();
+        const canonicalEventId = String(resolved.event._id);
+        if (!(await insertEventInvitation(canonicalEventId, circleId, resolved.target.did!))) {
             return { success: false, message: EXTERNAL_EVENT_INVITE_ERRORS.duplicate };
         }
 
         const invitedUser = await getUserPrivate(resolved.target.did!);
-        await notifyEventInvitation(resolved.event, resolved.inviter, invitedUser);
+        await Promise.all([
+            notifyEventInvitation(canonicalEventId, circleId, resolved.inviter, invitedUser),
+            emailNewEventInvitation(canonicalEventId, circleId, invitedUser),
+        ]);
 
         revalidatePath(`/circles/${circleHandle}/events/${eventId}`);
-        return { success: true, message: "Invitation sent", user: resolved.target };
+        return { success: true, message: "Invitation sent" };
     } catch (error) {
         console.error("Error inviting external user to event:", error);
         return { success: false, message: "Failed to send invitation" };
@@ -2271,8 +2339,9 @@ export async function getAttendeesWithDetailsAction(
 export async function getInvitedUsersAction(
     circleHandle: string,
     eventId: string,
+    includeResponses = false,
 ): Promise<GetInvitedUsersActionResult> {
-    const defaultResult: GetInvitedUsersActionResult = { users: [] };
+    const defaultResult: GetInvitedUsersActionResult = { success: false, users: [], guests: [] };
 
     try {
         const userDid = await getAuthenticatedUserDid();
@@ -2284,13 +2353,52 @@ export async function getInvitedUsersAction(
         const canView = await isAuthorized(userDid, circle._id as string, features.events.view);
         if (!canView) return defaultResult;
 
-        // Invitations are stored in EventInvitations collection (not on the event document)
-        const invitations = await EventInvitations.find({ eventId }).toArray();
-        const invitedDids = Array.from(new Set(invitations.map((inv: any) => inv.userDid).filter(Boolean)));
-        if (invitedDids.length === 0) return defaultResult;
+        const event = await getEventById(eventId, userDid);
+        if (!event || event.isRecurringInstance || !isRouteCircleEventHost(circle._id!.toString(), event)) {
+            return defaultResult;
+        }
 
-        const users = await getCirclesByDids(invitedDids);
-        return { users };
+        const canonicalEventId = String(event._id);
+        const invitations = await EventInvitations.find(
+            { eventId: canonicalEventId },
+            { projection: { _id: 0, userDid: 1, status: 1 } },
+        ).toArray();
+        const invitationByDid = new Map(invitations.map((invitation) => [invitation.userDid, invitation.status]));
+        const invitedDids = [...invitationByDid.keys()].filter(Boolean);
+        // Only managers may see responses, including RSVPs the invitee chose to keep off the public attendee list.
+        const canViewResponses = includeResponses && (await canManageEvent(userDid, event));
+        const [users, rsvps, guests] = await Promise.all([
+            invitedDids.length ? getCirclesByDids(invitedDids) : [],
+            canViewResponses && invitedDids.length
+                ? EventRsvps.find(
+                      { eventId: canonicalEventId, userDid: { $in: invitedDids } },
+                      { projection: { _id: 0, userDid: 1, status: 1 } },
+                  ).toArray()
+                : [],
+            canViewResponses ? listGuestInvitees(canonicalEventId, null) : [],
+        ]);
+        const rsvpByDid = new Map(rsvps.map((rsvp) => [rsvp.userDid, rsvp.status]));
+        return {
+            success: true,
+            guests,
+            users: users.flatMap((user) => {
+                if (!user.did) return [];
+                const invitationStatus = invitationByDid.get(user.did);
+                const rsvpStatus = rsvpByDid.get(user.did);
+                const invitationResponse =
+                    invitationStatus === "declined" ? "cancelled" : invitationStatus === "accepted" ? "going" : "pending";
+                const response = rsvpStatus === "waitlist" ? "interested" : rsvpStatus ?? invitationResponse;
+                return [
+                    {
+                        did: user.did,
+                        name: user.name || user.handle || "Member",
+                        handle: user.handle,
+                        ...(user.picture?.url ? { picture: { url: user.picture.url } } : {}),
+                        ...(canViewResponses ? { response } : {}),
+                    },
+                ];
+            }),
+        };
     } catch (error) {
         console.error("Error in getInvitedUsersAction:", error);
         return defaultResult;
