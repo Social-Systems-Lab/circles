@@ -268,7 +268,7 @@ print(db.registrationRouting.findOne({_id:"registration-routing"}).updatedBy);')
         else
             [[ "$actor" =~ ^ops01-[a-f0-9]{32}:contained$ ]] || fail "OPS01 did not invalidate the failed resume"
         fi
-        GIT_SHA="$candidate" run_pty_wrapper "$CONTROL_DIR/route.responses" route-set paused pending activation REHEARSAL >/dev/null
+        GIT_SHA="$candidate" rehearse_paused_reactivation "$CONTROL_DIR/route.responses" "$candidate" >/dev/null
         assert_route pending
         serving="$candidate"
     done

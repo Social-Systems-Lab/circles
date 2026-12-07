@@ -570,6 +570,19 @@ run_pty_wrapper() {
     python3 "$PTY_HELPER" --responses "$responses" -- "$CONTROL_SCRIPT" "$@"
 }
 
+rehearse_paused_reactivation() {
+    local responses="$1" serving_sha="$2" snapshot pause_at pause_actor deployment_sha256
+    snapshot="$("${BASE_COMPOSE[@]}" exec -T db mongosh "$REHEARSAL_MONGO_URI" --quiet --eval '
+const route = db.registrationRouting.findOne({_id:"registration-routing",mode:"paused",deploymentId:null});
+if (!route) quit(1);
+print(route.updatedAt.toISOString() + "\t" + route.updatedBy);
+')"
+    IFS=$'\t' read -r pause_at pause_actor <<<"$snapshot"
+    deployment_sha256="$(docker exec "$(container_id)" printenv REGISTRATION_DEPLOYMENT_ID | tr -d '\n' | sha256sum | awk '{print $1}')"
+    run_pty_wrapper "$responses" route-set paused pending activation REHEARSAL \
+        "$pause_at" "$pause_actor" "$serving_sha" "$deployment_sha256"
+}
+
 run_pty_command() {
     local responses="$1"
     shift
@@ -948,12 +961,12 @@ assert_route paused
 hmac="$(cat "$CONTROL_DIR/.hmac")"
 printf '%s' "$hmac" | sha256sum | awk '{print $1}' >"$SECRET_DIR/routing-operator.sha256"
 write_response_file "$CONTROL_DIR/collision.responses" "Routing operator token:	$hmac"
-if run_pty_wrapper "$CONTROL_DIR/collision.responses" route-set paused pending activation REHEARSAL >/dev/null 2>&1; then
+if rehearse_paused_reactivation "$CONTROL_DIR/collision.responses" "$GIT_SHA" >/dev/null 2>&1; then
     fail "wrapper accepted identical operator token and activation HMAC"
 fi
 assert_route paused
 printf '%s' "$operator_token" | sha256sum | awk '{print $1}' >"$SECRET_DIR/routing-operator.sha256"
-run_pty_wrapper "$CONTROL_DIR/route.responses" route-set paused pending activation REHEARSAL >/dev/null
+rehearse_paused_reactivation "$CONTROL_DIR/route.responses" "$GIT_SHA" >/dev/null
 assert_route pending
 
 seed_synthetic_data
@@ -1162,7 +1175,7 @@ clear_unfinished_pending_for_reactivation
 "$CONTROL_SCRIPT" activate-services >/dev/null
 seed_pending_email
 
-run_pty_wrapper "$CONTROL_DIR/route.responses" route-set paused pending activation REHEARSAL >/dev/null
+rehearse_paused_reactivation "$CONTROL_DIR/route.responses" "$startup_failure_sha" >/dev/null
 assert_route pending
 rehearse_registration_links "$startup_failure_sha" seed >"$CONTROL_DIR/registration-links.json"
 run_pty_wrapper "$CONTROL_DIR/route.responses" route-set pending paused none REHEARSAL >/dev/null
@@ -1322,10 +1335,24 @@ assert_pending_email_preserved
 assert_synthetic_identity_preserved
 assert_activation_state_preserved
 
-run_pty_wrapper "$CONTROL_DIR/route.responses" route-set paused pending activation REHEARSAL >/dev/null
+rehearse_paused_reactivation "$CONTROL_DIR/route.responses" "$nginx_failure_sha" >/dev/null
 assert_route pending
 rehearse_registration_links "$nginx_failure_sha" verify
 assert_synthetic_identity_preserved
 
 echo "Disposable production onboarding activation, rollback and paused-deployment rehearsal passed."
 rehearse_ops01_cutover "$nginx_failure_sha"
+
+serving_sha="$(git -C "$EXPECTED_REPO_DIR" rev-parse HEAD)"
+serving_container="$(container_id)"
+run_pty_wrapper "$CONTROL_DIR/route.responses" route-set pending paused none REHEARSAL >/dev/null
+tooling_sha="$(advance_fake_origin operator-only)"
+prepare_fake_checkout "$tooling_sha"
+"$CONTROL_SCRIPT" build-operator >/dev/null
+rehearse_paused_reactivation "$CONTROL_DIR/route.responses" "$serving_sha" >/dev/null
+assert_route pending
+[[ "$(container_id)" == "$serving_container" ]] || fail "operator-only reactivation replaced the application container"
+wait_for_external_version "$serving_sha" || fail "operator-only reactivation changed the serving application SHA"
+run_pty_wrapper "$CONTROL_DIR/route.responses" route-set pending paused none REHEARSAL >/dev/null
+assert_route paused
+echo "Disposable operator-only reactivation and containment preserved the serving application container and SHA."
