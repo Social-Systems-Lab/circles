@@ -56,6 +56,7 @@ Usage:
   production-onboarding-control.sh audit-index-plan
   production-onboarding-control.sh prepare-audit-index APPROVED_FULL_SHA
   production-onboarding-control.sh route-set EXPECTED_MODE NEW_MODE DEPLOYMENT_SELECTOR ACTOR
+  production-onboarding-control.sh route-set paused pending activation ACTOR PAUSE_AT PAUSE_ACTOR SERVING_SHA DEPLOYMENT_SHA256
   production-onboarding-control.sh activate-services
   production-onboarding-control.sh deactivate-services
   production-onboarding-control.sh recover-default-services
@@ -339,7 +340,7 @@ verify_application() {
             fail "running application image does not match the approved image"
     fi
     docker inspect "$container_id" | python3 "$RUNTIME_VALIDATOR" "$mode" "$deployment_id" >/dev/null
-    verify_application_build_identity "$container_id"
+    verify_application_build_identity "$container_id" "${4:-$GIT_SHA}"
 }
 
 verify_application_build_identity() {
@@ -738,26 +739,42 @@ case "$command_name" in
             --max-documents "$max_documents" --max-storage-bytes "$max_storage"
         ;;
     route-set)
-        [[ "$#" -eq 4 ]] || usage
+        [[ "$#" -ge 4 ]] || usage
         expected="$1"
         target="$2"
         deployment_selector="$3"
         actor="$4"
         require_operator_image
-        verify_running_application_identity_if_present
-        require_route_mode "$expected"
         if [[ "$target" == "pending" ]]; then
-            [[ "$expected" == "paused" && "$deployment_selector" == "activation" ]] || \
-                fail "pending transition requires paused and deployment selector activation"
+            [[ "$#" -eq 8 && "$expected" == "paused" && "$deployment_selector" == "activation" ]] || usage
+            pause_at="$5"
+            pause_actor="$6"
+            serving_sha="$7"
+            deployment_sha256="$8"
+            [[ "$serving_sha" =~ ^[0-9a-f]{40}$ && "$deployment_sha256" =~ ^[0-9a-f]{64}$ ]] || usage
+            git -C "$REPO_DIR" merge-base --is-ancestor "$serving_sha" "$GIT_SHA" || \
+                fail "approved serving SHA is not an ancestor of the approved operator checkout"
+            require_route_mode "$expected"
             require_activation_file
             deployment_id="$(activation_value REGISTRATION_DEPLOYMENT_ID)"
             require_compose_contracts
             require_images
-            verify_application activation "$deployment_id"
+            verify_application activation "$deployment_id" "" "$serving_sha"
+            require_operations_idle 2>/dev/null || fail "cannot confirm zero registration locks and reconciliation requirements"
             run_authenticated_ops activation route-set --expected "$expected" --to "$target" \
-                --deployment-id "$deployment_id" --actor "$actor" --confirm SET_REGISTRATION_ROUTE
+                --deployment-id "$deployment_id" --actor "$actor" --confirm SET_REGISTRATION_ROUTE \
+                --expected-pause-at "$pause_at" --expected-pause-actor "$pause_actor" \
+                --expected-deployment-sha256 "$deployment_sha256"
         else
+            [[ "$#" -eq 4 ]] || usage
             [[ "$deployment_selector" == "none" ]] || fail "non-pending transitions require deployment selector none"
+            if [[ "$expected" == "pending" && "$target" == "paused" ]]; then
+                # Containment also has to work after an operator-only release.
+                verify_running_application_status_identity_if_present
+            else
+                verify_running_application_identity_if_present
+            fi
+            require_route_mode "$expected"
             run_authenticated_ops base route-set --expected "$expected" --to "$target" \
                 --deployment-id none --actor "$actor" --confirm SET_REGISTRATION_ROUTE
         fi

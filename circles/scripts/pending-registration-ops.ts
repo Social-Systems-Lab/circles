@@ -300,7 +300,7 @@ async function run(db: Db) {
     if (command === "route-set") {
         if (args.get("confirm") !== "SET_REGISTRATION_ROUTE") throw new Error("Explicit confirmation is required");
         authenticateRoutingOperator();
-        const routing = await ensureRegistrationRoutingRecord(db, args.get("actor") || "operator-cli");
+        const actor = args.get("actor") || "operator-cli";
         const expectedMode = args.get("expected") as RegistrationMode;
         const mode = args.get("to") as RegistrationMode;
         if (
@@ -319,14 +319,37 @@ async function run(db: Db) {
             if (!configuredDeploymentId || deploymentId !== configuredDeploymentId) {
                 throw new Error("Pending routing deployment id does not match REGISTRATION_DEPLOYMENT_ID");
             }
-        } else if (deploymentId) {
-            throw new Error(`${mode} routing requires --deployment-id none`);
+            const expectedDeployment = args.get("expected-deployment-sha256");
+            if (crypto.createHash("sha256").update(configuredDeploymentId).digest("hex") !== expectedDeployment) {
+                throw new Error("Activation deployment differs from the approved deployment");
+            }
+            const timestamp = args.get("expected-pause-at");
+            const pauseActor = args.get("expected-pause-actor");
+            const updatedAt = new Date(timestamp ?? "");
+            if (!pauseActor?.trim() || Number.isNaN(updatedAt.getTime()) || updatedAt.toISOString() !== timestamp) {
+                throw new Error("The exact observed pause timestamp and actor are required");
+            }
+            const changed = await setRegistrationMode(
+                {
+                    expectedMode,
+                    expectedDeploymentId: null,
+                    expectedSnapshot: { updatedAt, updatedBy: pauseActor },
+                    mode,
+                    deploymentId,
+                    updatedBy: actor,
+                },
+                db.collection("registrationRouting"),
+            );
+            if (!changed) throw new Error("Reactivation rejected because the recorded pause changed");
+        } else {
+            if (deploymentId) throw new Error(`${mode} routing requires --deployment-id none`);
+            const routing = await ensureRegistrationRoutingRecord(db, actor);
+            const changed = await setRegistrationMode(
+                { expectedMode, mode, deploymentId, updatedBy: actor },
+                db.collection("registrationRouting"),
+            );
+            if (!changed) throw new Error(`Routing change rejected; current mode is ${routing.mode}`);
         }
-        const changed = await setRegistrationMode(
-            { expectedMode, mode, deploymentId, updatedBy: args.get("actor") || "operator-cli" },
-            db.collection("registrationRouting"),
-        );
-        if (!changed) throw new Error(`Routing change rejected; current mode is ${routing.mode}`);
         console.log(JSON.stringify(await getRegistrationRouting(db.collection("registrationRouting")), null, 2));
         return;
     }

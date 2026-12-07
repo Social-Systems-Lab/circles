@@ -568,22 +568,45 @@ if printf '%s\n' "$operator_token" | docker run --rm --interactive --network "$n
     exit 1
 fi
 
-if printf '%s\n' "$operator_token" | docker run --rm --interactive --network "$network" \
-    -e MONGODB_URI=mongodb://"$mongo":27017/circles \
-    -e REGISTRATION_DEPLOYMENT_ID=release-123 \
-    -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" \
-    "$image" route-set --expected paused --to pending --deployment-id release-999 \
-    --actor image-test --confirm SET_REGISTRATION_ROUTE; then
-    echo "Pending transition unexpectedly succeeded with a deployment mismatch." >&2
-    exit 1
-fi
+pending_route_set() {
+    docker run --rm --interactive --network "$network" \
+        -e MONGODB_URI=mongodb://"$mongo":27017/circles \
+        -e REGISTRATION_DEPLOYMENT_ID=release-123 \
+        -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" \
+        "$image" route-set --expected paused --to pending --actor image-test --confirm SET_REGISTRATION_ROUTE "$@"
+}
 
-printf '%s\n' "$operator_token" | docker run --rm --interactive --network "$network" \
-    -e MONGODB_URI=mongodb://"$mongo":27017/circles \
-    -e REGISTRATION_DEPLOYMENT_ID=release-123 \
-    -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" \
-    "$image" route-set --expected paused --to pending --deployment-id release-123 \
-    --actor image-test --confirm SET_REGISTRATION_ROUTE >/dev/null
+paused_route_record() {
+    docker exec "$mongo" mongosh mongodb://127.0.0.1:27017/circles --quiet --eval \
+        'print(JSON.stringify(db.registrationRouting.findOne({_id:"registration-routing"})))'
+}
+
+assert_pending_rejected() {
+    local supplied_token="$1"
+    shift
+    if printf '%s\n' "$supplied_token" | pending_route_set "$@" >/dev/null 2>&1; then
+        echo "Pending transition unexpectedly accepted an invalid pause, deployment or token." >&2
+        exit 1
+    fi
+    [[ "$(paused_route_record)" == "$paused_record" ]] || {
+        echo "Rejected pending transition changed the routing record." >&2
+        exit 1
+    }
+}
+
+paused_record="$(paused_route_record)"
+pause_at="$(printf '%s' "$paused_record" | python3 -c 'import json, sys; print(json.load(sys.stdin)["updatedAt"])')"
+deployment_sha="$(printf '%s' release-123 | sha256sum | awk '{print $1}')"
+another_deployment_sha="$(printf '%s' release-999 | sha256sum | awk '{print $1}')"
+matching_pause=(--expected-pause-at "$pause_at" --expected-pause-actor image-test)
+matching_deployment=(--deployment-id release-123 --expected-deployment-sha256 "$deployment_sha")
+assert_pending_rejected "$operator_token" "${matching_deployment[@]}"
+assert_pending_rejected "$operator_token" --deployment-id release-999 --expected-deployment-sha256 "$deployment_sha" "${matching_pause[@]}"
+assert_pending_rejected "$operator_token" --deployment-id release-123 --expected-deployment-sha256 "$another_deployment_sha" "${matching_pause[@]}"
+assert_pending_rejected "$operator_token" "${matching_deployment[@]}" --expected-pause-at "$pause_at" --expected-pause-actor another-operator
+assert_pending_rejected "$operator_token" "${matching_deployment[@]}" --expected-pause-at 2020-01-01T00:00:00.000Z --expected-pause-actor image-test
+assert_pending_rejected "wrong-$operator_token" "${matching_deployment[@]}" "${matching_pause[@]}"
+printf '%s\n' "$operator_token" | pending_route_set "${matching_deployment[@]}" "${matching_pause[@]}" >/dev/null
 
 printf '%s\n' "$operator_token" | docker run --rm --interactive --network "$network" \
     -e MONGODB_URI=mongodb://"$mongo":27017/circles \

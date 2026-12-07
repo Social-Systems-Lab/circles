@@ -336,11 +336,22 @@ verifies the external version endpoint. Registration remains unavailable because
 Transition `paused` to `pending`:
 
 ```bash
-./circles/scripts/production-onboarding-control.sh route-set paused pending activation PRODUCTION_RELEASE_OPERATOR
+./circles/scripts/production-onboarding-control.sh route-set paused pending activation \
+  "$RELEASE_OPERATOR" "$APPROVED_PAUSE_AT" "$APPROVED_PAUSE_ACTOR" "$APPROVED_SERVING_SHA" "$APPROVED_DEPLOYMENT_SHA256"
 ```
 
-Before changing routing, the wrapper revalidates the live activation environment and exact SHA. The
-routing change is compare-and-set.
+Use the exact UTC timestamp and actor from the approved pause record, the approved running application
+SHA, and the SHA-256 fingerprint of the original activation deployment ID. The wrapper verifies the
+live activation, application SHA and idle registration operations. After normal routing operator token
+authentication, the database update requires the recorded timestamp, actor, paused mode and null
+routing deployment ID to match in one compare-and-set. A mismatch leaves the record unchanged.
+
+For an independently approved operator-tooling-only release, verify the exact commit in CI and advance
+the clean production checkout to that commit on `origin/main` under the maintenance lock. Use
+`build-operator` to build only the SHA-tagged operator image. Keep the audited application SHA as
+`APPROVED_SERVING_SHA` and verify the existing application, cron and NGINX still serve as before.
+Keep the original pause evidence and deployment fingerprint for the separately authorized transition.
+The authenticated `pending -> paused` containment path accepts the verified serving ancestor.
 
 ## Deploy while routing is paused
 

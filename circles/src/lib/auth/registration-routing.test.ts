@@ -18,7 +18,14 @@ function harness(initial: RegistrationRoutingRecord | null = null) {
         },
         async findOneAndUpdate(filter: any, update: any) {
             if (!record || record._id !== filter._id || record.mode !== filter.mode) return null;
-            if ("deploymentId" in filter && record.deploymentId !== filter.deploymentId) return null;
+            if ("deploymentId" in filter) {
+                const expected = filter.deploymentId;
+                if (expected && typeof expected === "object") {
+                    if (!("deploymentId" in record) || record.deploymentId !== expected.$eq) return null;
+                } else if (record.deploymentId !== expected) return null;
+            }
+            if (filter.updatedAt && record.updatedAt.getTime() !== filter.updatedAt.getTime()) return null;
+            if (filter.updatedBy && record.updatedBy !== filter.updatedBy) return null;
             record = { ...record, ...update.$set };
             return { ...record };
         },
@@ -122,6 +129,35 @@ async function main() {
         true,
         "watchdog can pause the exact evaluated deployment",
     );
+    const pause: RegistrationRoutingRecord = {
+        _id: "registration-routing",
+        mode: "paused",
+        deploymentId: null,
+        updatedAt: new Date("2026-01-03T12:00:00.000Z"),
+        updatedBy: "rehearsal-operator",
+    };
+    const resume = {
+        expectedMode: "paused" as const,
+        expectedDeploymentId: null,
+        expectedSnapshot: { updatedAt: new Date(pause.updatedAt), updatedBy: pause.updatedBy },
+        mode: "pending" as const,
+        deploymentId: "release-123",
+        updatedBy: "rehearsal-operator",
+    };
+    for (const changed of [
+        { ...pause, updatedAt: new Date(pause.updatedAt.getTime() + 1) },
+        { ...pause, updatedBy: "other-operator" },
+        { ...pause, deploymentId: "other-release" },
+        null,
+    ]) {
+        const paused = harness(changed);
+        assert.equal(await setRegistrationMode(resume, paused as any), false);
+        assert.deepEqual(paused.record, changed);
+    }
+    const originalPause = harness(pause);
+    assert.equal(await setRegistrationMode(resume, originalPause as any), true);
+    assert.equal(originalPause.record?.mode, "pending");
+    assert.equal(originalPause.record?.deploymentId, "release-123");
     if (originalDeployment === undefined) delete process.env.REGISTRATION_DEPLOYMENT_ID;
     else process.env.REGISTRATION_DEPLOYMENT_ID = originalDeployment;
     console.log("registration-routing tests passed");
