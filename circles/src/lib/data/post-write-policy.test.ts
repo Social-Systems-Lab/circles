@@ -116,7 +116,7 @@ async function testProductionCallSitesUseCanonicalResolver() {
     assert.match(feedActions, /orchestrateMainPostCreate\(\{/);
     assert.match(feedActions, /orchestrateMainPostUpdate\(\{/);
     assert.match(feedActions, /resolveSharedOriginalForWrite\(sharedPostId, userDid, getShareablePostPreview\)/);
-    assert.match(feedActions, /sharedPostId: canonicalSharedPostId/);
+    assert.match(feedActions, /\.\.\.\(canonicalSharedPostId \? \{ sharedPostId: canonicalSharedPostId \} : \{\}\)/);
     assert.doesNotMatch(feedActions, /formData\.get\(["']sharedPostData["']\)/);
     const updateAction = feedActions.slice(feedActions.indexOf("export async function updatePostAction"));
     assert.doesNotMatch(updateAction, /formData\.get\(["']sharedPost(Id|Data)["']\)/);

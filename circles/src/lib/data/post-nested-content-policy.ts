@@ -513,7 +513,7 @@ async function sanitizeSharedOriginals(
     const originalsById = new Map(previewSafeOriginals.map((post, index) => [originalDisplays[index][0], post]));
 
     return posts.map((post) => {
-        const hadShare = post.sharedPostId !== undefined;
+        const hadShare = post.sharedPostId != null;
         const id = normalizeObjectId(post.sharedPostId);
         const ownId = normalizeObjectId(post._id?.toString());
         const original = id && id !== ownId && depth < maxDepth ? originalsById.get(id) : undefined;

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ObjectId } from "mongodb";
-import type { Circle, Event, PostDisplay } from "@/models/models";
+import { BSON, ObjectId } from "mongodb";
+import type { Circle, Event, Member, PostDisplay } from "@/models/models";
+import { resolveReadablePostContext } from "./post-access-policy";
 import {
     INTERNAL_PREVIEW_TYPES,
     resolveInternalPreviewUrl,
@@ -588,6 +589,82 @@ async function testSharedOriginalNeutralAndCycleShapes() {
     assert.equal(plain.sharedPostId, undefined);
 }
 
+async function testOrdinaryPostsDoNotGetSharePreviews() {
+    let resolverCalls = 0;
+    const deps = {
+        ...dependencies(),
+        resolvePost: async () => {
+            resolverCalls += 1;
+            return null;
+        },
+    };
+    for (const postType of ["community", "post"] as const) {
+        const ordinary = { ...post("post", resourceIds.post.toString()), postType, content: "Ordinary post" };
+        delete ordinary.internalPreviewType;
+        delete ordinary.internalPreviewId;
+        delete ordinary.internalPreviewUrl;
+
+        const withUndefined = { ...ordinary, sharedPostId: undefined };
+        const fromMongo = BSON.deserialize(BSON.serialize(withUndefined, { ignoreUndefined: false })) as PostDisplay;
+        assert.equal(fromMongo.sharedPostId, null, postType);
+
+        const results = await sanitizePostNestedContent([ordinary, withUndefined, fromMongo], viewerDid, deps);
+        for (const result of results) {
+            assert.equal(result.content, "Ordinary post", postType);
+            assert.equal("sharedPostId" in result, false, postType);
+            assert.equal("sharedPostData" in result, false, postType);
+        }
+    }
+    assert.equal(resolverCalls, 0);
+}
+
+async function testSecretSharedOriginalChecksTheCurrentViewer() {
+    const defaults = dependencies();
+    const originalId = resourceIds.post.toString();
+    const original = await defaults.resolvePost(originalId);
+    assert.ok(original);
+    const secretCircle = circleDocs.get(secretCircleId.toString())!;
+    const originalPost = { ...original.post, content: "Secret original content", title: "Secret original title" };
+    const secretFeed = { ...original.feed, _id: new ObjectId(originalPost.feedId), circleId: secretCircleId.toString() };
+    const originalHref = `/circles/${secretCircle.handle}/post/${originalId}`;
+    const deps = {
+        ...defaults,
+        resolvePost: (postId: string, did?: string) =>
+            resolveReadablePostContext(postId, did, {
+                findPost: async (requested) => (requested.equals(originalId) ? originalPost : null),
+                findFeed: async (requested) => (requested.equals(secretFeed._id) ? secretFeed : null),
+                findCircle: async (requested) => (requested.equals(secretCircleId) ? secretCircle : null),
+                findMember: async (userDid, circleId) =>
+                    userDid === viewerDid && circleId === secretCircleId.toString()
+                        ? ({ userDid, circleId, userGroups: ["members"] } as Member)
+                        : null,
+                authorizeFeature: async () => true,
+                findAuthor: async () => ({ ...author, isVerified: true }),
+            }),
+    };
+    const share = {
+        ...post("post", originalId),
+        content: "Visible share commentary",
+        internalPreviewType: undefined,
+        internalPreviewId: undefined,
+        internalPreviewUrl: undefined,
+        sharedPostId: originalId,
+    };
+
+    const [member] = await sanitizePostNestedContent([share], viewerDid, deps);
+    assert.equal(member.sharedPostData?.content, originalPost.content);
+    assert.equal(member.sharedPostData?.href, originalHref);
+
+    const [outsider] = await sanitizePostNestedContent([share], "did:outsider", deps);
+    assert.equal(outsider.content, share.content);
+    assert.equal(outsider.sharedPostData, null);
+    assert.equal("sharedPostId" in outsider, false);
+    const payload = JSON.stringify(outsider);
+    for (const privateValue of [originalPost.content, originalPost.title, originalHref, originalId, secretCircle.handle!]) {
+        assert.equal(payload.includes(privateValue), false);
+    }
+}
+
 async function testSharedOriginalMentionSanitization() {
     const originalId = id().toString();
     const oldLabel = "Do Not Leak This Label";
@@ -656,6 +733,8 @@ async function main() {
     await testPostPreviewUsesCentralResolverAndStripsNestedIdentity();
     await testSharedOriginalDepthShapeAndDeduplication();
     await testSharedOriginalNeutralAndCycleShapes();
+    await testOrdinaryPostsDoNotGetSharePreviews();
+    await testSecretSharedOriginalChecksTheCurrentViewer();
     await testSharedOriginalMentionSanitization();
     testProductionReadSeamsUseCommonSanitizer();
     console.log("post nested content policy tests passed");

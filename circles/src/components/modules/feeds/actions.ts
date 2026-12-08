@@ -479,7 +479,7 @@ export async function createPostAction(
                     reactions: {},
                     comments: 0,
                     location,
-                    sharedPostId: canonicalSharedPostId,
+                    ...(canonicalSharedPostId ? { sharedPostId: canonicalSharedPostId } : {}),
                     userGroups: userGroups.length > 0 ? userGroups : ["everyone"],
                     linkPreviewUrl: linkPreviewUrl || undefined,
                     linkPreviewTitle: linkPreviewTitle || undefined,
