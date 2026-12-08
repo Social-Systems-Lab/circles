@@ -56,14 +56,16 @@ type CardProps = {
 export function IntroductionOnboardingCard({ profile, onUnsavedChange, onSavingChange, onSaved }: CardProps) {
     const [value, setValue] = useState(profile.description || profile.content || "");
     const [savedDescription, setSavedDescription] = useState(profile.description || "");
+    const [editing, setEditing] = useState(!savedDescription.trim());
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
-    const isDirty = value !== savedDescription || saving;
+    const isDirty = value.trim() !== savedDescription.trim();
 
-    useEffect(() => onUnsavedChange(isDirty), [isDirty, onUnsavedChange]);
+    useEffect(() => onUnsavedChange(isDirty || saving), [isDirty, saving, onUnsavedChange]);
 
     const save = async () => {
+        if (!editing || saving || !isDirty) return;
         setError("");
         setMessage("");
         if (!value.trim()) {
@@ -80,6 +82,7 @@ export function IntroductionOnboardingCard({ profile, onUnsavedChange, onSavingC
             }
             setValue(result.value);
             setSavedDescription(result.value);
+            setEditing(false);
             setMessage("Your introduction is saved.");
             onSaved();
         } catch {
@@ -100,9 +103,10 @@ export function IntroductionOnboardingCard({ profile, onUnsavedChange, onSavingC
                 <Textarea
                     id="onboarding-introduction"
                     value={value}
+                    readOnly={!editing || saving}
                     onChange={(event) => {
                         setValue(event.target.value);
-                        onUnsavedChange(event.target.value !== savedDescription);
+                        onUnsavedChange(event.target.value.trim() !== savedDescription.trim());
                         setError("");
                         setMessage("");
                     }}
@@ -127,21 +131,34 @@ export function IntroductionOnboardingCard({ profile, onUnsavedChange, onSavingC
                     {message}
                 </p>
             )}
-            <Button
-                type="button"
-                onClick={save}
-                disabled={saving || !value.trim()}
-                className={cn("w-full sm:w-auto", styles.primaryAction)}
-            >
-                {saving ? (
-                    <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Saving…
-                    </>
-                ) : (
-                    "Save introduction"
-                )}
-            </Button>
+            {editing ? (
+                <Button
+                    type="button"
+                    onClick={save}
+                    disabled={saving || !isDirty || !value.trim()}
+                    className={cn("w-full sm:w-auto", styles.primaryAction)}
+                >
+                    {saving ? (
+                        <>
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            Saving…
+                        </>
+                    ) : (
+                        "Save introduction"
+                    )}
+                </Button>
+            ) : (
+                <Button
+                    type="button"
+                    onClick={() => {
+                        setMessage("");
+                        setEditing(true);
+                    }}
+                    className={cn("w-full sm:w-auto", styles.primaryAction)}
+                >
+                    Edit introduction
+                </Button>
+            )}
         </section>
     );
 }
@@ -154,18 +171,17 @@ export function CommunityGuidelinesOnboardingCard({ profile, onUnsavedChange, on
     const [agreed, setAgreed] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
-    const [message, setMessage] = useState("");
-    const alreadyAccepted = isCommunityGuidelinesCompleted(acceptance);
+    const [acceptedThisVisit, setAcceptedThisVisit] = useState(false);
+    const completed = acceptedThisVisit || isCommunityGuidelinesCompleted(acceptance);
     const acceptedCount = getAcceptedCommunityGuidelineCount(acceptance);
 
-    useEffect(() => onUnsavedChange(agreed && !alreadyAccepted), [agreed, alreadyAccepted, onUnsavedChange]);
+    useEffect(() => onUnsavedChange(agreed && !completed), [agreed, completed, onUnsavedChange]);
 
     const accept = async () => {
-        if (!agreed || alreadyAccepted) return;
+        if (!agreed || completed || saving) return;
         setSaving(true);
         onSavingChange(true);
         setError("");
-        setMessage("");
         try {
             const result = await acceptOnboardingCommunityGuidelinesAction(agreed);
             if (!result.success || !result.value) {
@@ -173,7 +189,7 @@ export function CommunityGuidelinesOnboardingCard({ profile, onUnsavedChange, on
                 return;
             }
             setAgreed(false);
-            setMessage("You’ve accepted the Community Guidelines.");
+            setAcceptedThisVisit(true);
             onUnsavedChange(false);
             onSaved();
         } catch {
@@ -202,15 +218,14 @@ export function CommunityGuidelinesOnboardingCard({ profile, onUnsavedChange, on
                     </article>
                 ))}
             </div>
-            {alreadyAccepted ? (
+            {completed ? (
                 <div className={cn("flex items-start gap-2 p-3 text-sm", styles.statusPanel)} role="status">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-green-700" />
-                    <div>
-                        <p className="font-medium">You’ve already accepted the Community Guidelines.</p>
-                        <p className="text-muted-foreground">
-                            Your existing per-principle acceptance records are saved.
-                        </p>
-                    </div>
+                    <p className="font-medium">
+                        {acceptedThisVisit
+                            ? "Thank you for joining Kamooni and agreeing to our Community Guidelines!"
+                            : "Your Community Guidelines agreement is saved."}
+                    </p>
                 </div>
             ) : (
                 <div className="space-y-3">
@@ -226,9 +241,8 @@ export function CommunityGuidelinesOnboardingCard({ profile, onUnsavedChange, on
                             checked={agreed}
                             onCheckedChange={(checked) => {
                                 setAgreed(checked === true);
-                                onUnsavedChange(checked === true && !alreadyAccepted);
+                                onUnsavedChange(checked === true && !completed);
                                 setError("");
-                                setMessage("");
                             }}
                             className={styles.checkbox}
                             aria-describedby={error ? "onboarding-guidelines-error" : undefined}
@@ -258,11 +272,6 @@ export function CommunityGuidelinesOnboardingCard({ profile, onUnsavedChange, on
                         )}
                     </Button>
                 </div>
-            )}
-            {message && (
-                <p role="status" className={cn("text-sm", styles.success)}>
-                    {message}
-                </p>
             )}
         </section>
     );
