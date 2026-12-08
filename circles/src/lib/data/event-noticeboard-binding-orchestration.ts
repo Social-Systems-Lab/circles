@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
+import { isDuplicateKeyError } from "./feed-indexes";
 import {
     isEventNoticeboardBound,
     normalizeCanonicalObjectId,
@@ -50,6 +52,58 @@ export const shouldOrchestrateEventNoticeboardUpdate = ({
     publicationRequested: boolean;
     hasStoredNoticeboardState: boolean;
 }): boolean => publicationRequested || hasStoredNoticeboardState;
+
+// A post insert can succeed before its Event backlink is written. Use the same
+// Mongo _id for a retry (or a concurrent request), scoped to the Event and host.
+export async function createOrReuseEventNoticeboardPost({
+    eventId: rawEventId,
+    circleId: rawCircleId,
+    feed,
+    findPost,
+    createPost,
+    updatePost,
+}: {
+    eventId: string;
+    circleId: string;
+    feed: EventNoticeboardFeedBinding;
+    findPost: (id: ObjectId) => Promise<EventNoticeboardPostBinding | null>;
+    createPost: (id: ObjectId) => Promise<unknown>;
+    updatePost: (id: string) => Promise<void>;
+}): Promise<string> {
+    const eventId = normalizeCanonicalObjectId(rawEventId);
+    const circleId = normalizeCanonicalObjectId(rawCircleId);
+    if (!eventId || !circleId) throw new Error(EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE);
+
+    const key = createHash("sha256").update(`circles:event-noticeboard:${eventId}:${circleId}`).digest("hex");
+    const id = new ObjectId(key.slice(0, 24));
+    const postId = id.toHexString();
+    let post = await findPost(id);
+    if (!post) {
+        try {
+            await createPost(id);
+            return postId;
+        } catch (error) {
+            if (!isDuplicateKeyError(error)) throw error;
+            post = await findPost(id);
+        }
+    }
+
+    if (
+        post?.parentItemType !== "event" ||
+        normalizeCanonicalObjectId(post.parentItemId) !== eventId ||
+        !isEventNoticeboardBound({
+            storedNoticeboardPostId: postId,
+            post,
+            feed,
+            expectedEventId: eventId,
+            expectedCircleId: circleId,
+        })
+    ) {
+        throw new Error(EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE);
+    }
+    await updatePost(postId);
+    return postId;
+}
 
 const normalizeIdList = (values: unknown): string[] | null => {
     if (!Array.isArray(values)) return null;

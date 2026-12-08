@@ -127,6 +127,7 @@ import { evaluateEventDeletionEligibility, eventDeletionBlockedMessage } from "@
 import { executePreparedEventDeletionCleanup, prepareEventDeletionCleanup } from "@/lib/data/event-deletion-cleanup";
 import {
     EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE,
+    createOrReuseEventNoticeboardPost,
     hasStoredEventNoticeboardReferences,
     shouldOrchestrateEventNoticeboardUpdate,
 } from "@/lib/data/event-noticeboard-binding-orchestration";
@@ -149,6 +150,14 @@ type GetEventsActionResult = {
 };
 
 type InviteeProfile = Pick<EventInviteCandidateDto, "did" | "name" | "handle" | "picture">;
+
+type EventSaveResult = {
+    success: boolean;
+    message?: string;
+    eventId?: string;
+    searchIndexWarning?: boolean;
+    noticeboardSyncFailed?: boolean;
+};
 
 type GetInvitedUsersActionResult = {
     success: boolean;
@@ -490,17 +499,17 @@ const upsertEventNoticeboardPost = async ({
         throw new Error("Noticeboard feed not found.");
     }
 
-    const eventId = event._id.toString();
+    const eventId = new ObjectId(event._id.toString()).toHexString();
     const postData = buildEventNoticeboardPostData({
-        event,
+        event: { ...event, _id: eventId },
         feedId: feed._id.toString(),
         internalPreviewUrl: getEventInternalPreviewUrl(circleHandle, eventId),
     });
     if (!postData) return null;
 
-    if (noticeboardPostId) {
+    const updateNoticeboardPost = async (postId: string) => {
         await updatePost({
-            _id: noticeboardPostId,
+            _id: postId,
             title: postData.title,
             content: postData.content,
             editedAt: new Date(),
@@ -512,17 +521,36 @@ const upsertEventNoticeboardPost = async ({
             parentItemType: postData.parentItemType,
             parentItemId: postData.parentItemId,
         });
+    };
+    if (noticeboardPostId) {
+        await updateNoticeboardPost(noticeboardPostId);
         return noticeboardPostId;
     }
 
-    const createdPost = await createPost(
-        await postSchema.parseAsync({
-            ...postData,
-            createdAt: new Date(),
-            editedAt: undefined,
-        }),
+    return createOrReuseEventNoticeboardPost({
+        eventId,
+        circleId: circle._id.toString(),
+        feed,
+        findPost: (id) => Posts.findOne({ _id: id }),
+        createPost: async (id) =>
+            createPost(await postSchema.parseAsync({ ...postData, _id: id, createdAt: new Date(), editedAt: undefined })),
+        updatePost: updateNoticeboardPost,
+    });
+};
+
+const writeEventNoticeboardBacklinks = async (eventId: string, map: Record<string, string>, primaryPostId?: string) => {
+    if (!primaryPostId && Object.keys(map).length > 0) {
+        throw new Error("Event Noticeboard backlinks are missing the primary host.");
+    }
+    const result = await Events.updateOne(
+        { _id: new ObjectId(eventId) },
+        primaryPostId
+            ? { $set: { noticeboardPostIdsByCircleId: map, noticeboardPostId: primaryPostId } }
+            : { $unset: { noticeboardPostId: "", noticeboardPostIdsByCircleId: "" } },
     );
-    return createdPost._id?.toString?.() ?? createdPost._id ?? null;
+    if (!result.acknowledged || result.matchedCount !== 1) {
+        throw new Error("Event Noticeboard backlinks could not be saved.");
+    }
 };
 
 const upsertEventNoticeboardPosts = async ({
@@ -784,7 +812,7 @@ export async function getTasksByEventAction(
 export async function createEventAction(
     circleHandle: string,
     formData: FormData,
-): Promise<{ success: boolean; message?: string; eventId?: string }> {
+): Promise<EventSaveResult> {
     try {
         const inputBounds = inspectFormDataBounds(formData);
         if (inputBounds) return { success: false, message: `Invalid input: ${inputBounds.message}` };
@@ -917,7 +945,10 @@ export async function createEventAction(
         };
 
         // Create in DB (will also create shadow post if feed exists)
-        const created = await createEventDb(newEvent, user);
+        let searchIndexWarning = false;
+        const created = await createEventDb(newEvent, user, () => {
+            searchIndexWarning = true;
+        });
 
         // Ensure module enabled on user's own circle
         try {
@@ -942,13 +973,19 @@ export async function createEventAction(
                     hostCircles,
                     event: created,
                 });
-                await Events.updateOne({ _id: new ObjectId(created._id!.toString()) }, { $set: noticeboardPostIds });
+                await writeEventNoticeboardBacklinks(
+                    created._id!.toString(),
+                    noticeboardPostIds.noticeboardPostIdsByCircleId,
+                    noticeboardPostIds.noticeboardPostId,
+                );
             } catch (error) {
                 console.error("Failed to create linked noticeboard post for event:", error);
                 return {
                     success: true,
-                    message: "Event created, but Noticeboard post could not be created.",
+                    message: "Event created, but Noticeboard synchronization did not complete.",
                     eventId: created._id?.toString(),
+                    searchIndexWarning,
+                    noticeboardSyncFailed: true,
                 };
             }
         }
@@ -964,6 +1001,7 @@ export async function createEventAction(
                       ? "Event submitted for review"
                       : "Event saved as draft",
             eventId: created._id?.toString(),
+            searchIndexWarning,
         };
     } catch (error) {
         console.error("Error creating event:", error);
@@ -978,7 +1016,7 @@ export async function updateEventAction(
     circleHandle: string,
     eventId: string,
     formData: FormData,
-): Promise<{ success: boolean; message?: string }> {
+): Promise<EventSaveResult> {
     try {
         const inputBounds = inspectFormDataBounds(formData);
         if (inputBounds) return { success: false, message: `Invalid input: ${inputBounds.message}` };
@@ -1147,6 +1185,12 @@ export async function updateEventAction(
         const user = await getUserByDid(userDid);
         if (!user) return { success: false, message: "User not found" };
 
+        let searchIndexWarning = false;
+        const saveEvent = (uploaded: Media[]) =>
+            updateEventDb(eventId, { ...updateData, images: [...parsedExistingMedia, ...uploaded] }, user, () => {
+                searchIndexWarning = true;
+            });
+
         const noticeboardPublicationRequested = shouldPublishToNoticeboard(formData);
         const hasStoredNoticeboardState = hasStoredEventNoticeboardReferences(event);
         const shouldOrchestrateNoticeboardUpdate = shouldOrchestrateEventNoticeboardUpdate({
@@ -1162,12 +1206,7 @@ export async function updateEventAction(
                     await deleteOldEventMedia();
                     return uploaded;
                 },
-                mutateSource: (uploaded) =>
-                    updateEventDb(
-                        eventId,
-                        { ...updateData, images: [...parsedExistingMedia, ...(uploaded || [])] },
-                        user,
-                    ),
+                mutateSource: (uploaded) => saveEvent(uploaded || []),
                 clearBacklinks: hasStoredNoticeboardState
                     ? async () => {
                           await Events.updateOne(
@@ -1186,7 +1225,7 @@ export async function updateEventAction(
                 }
                 return { success: false, message: eventDestructiveLifecycleFailureMessage(lifecycle) };
             }
-            return { success: true, message: "Event saved as draft" };
+            return { success: true, message: "Event saved as draft", searchIndexWarning };
         } else if (shouldOrchestrateNoticeboardUpdate) {
             const hostCircleById = new Map(hostCircles.map((hostCircle) => [hostCircle._id!.toString(), hostCircle]));
             const result = await orchestrateEventUpdate({
@@ -1202,8 +1241,7 @@ export async function updateEventAction(
                 findFeedById: async (id) => Feeds.findOne({ _id: id }),
                 uploadMedia: uploadEventMedia,
                 deleteOldMedia: deleteOldEventMedia,
-                updateEvent: (uploaded) =>
-                    updateEventDb(eventId, { ...updateData, images: [...parsedExistingMedia, ...uploaded] }, user),
+                updateEvent: saveEvent,
                 synchronizeHost: async (hostCircleId, binding) => {
                     const hostCircle = hostCircleById.get(hostCircleId);
                     if (!hostCircle?.handle) throw new Error("Authorized Event host unavailable.");
@@ -1215,19 +1253,8 @@ export async function updateEventAction(
                     });
                 },
                 deleteValidatedPost: (postId) => deletePost(postId),
-                writeNoticeboardBacklinks: async (map, primaryPostId) => {
-                    if (primaryPostId) {
-                        await Events.updateOne(
-                            { _id: new ObjectId(eventId) },
-                            { $set: { noticeboardPostIdsByCircleId: map, noticeboardPostId: primaryPostId } },
-                        );
-                    } else {
-                        await Events.updateOne(
-                            { _id: new ObjectId(eventId) },
-                            { $unset: { noticeboardPostId: "", noticeboardPostIdsByCircleId: "" } },
-                        );
-                    }
-                },
+                writeNoticeboardBacklinks: (map, primaryPostId) =>
+                    writeEventNoticeboardBacklinks(eventId, map, primaryPostId),
                 revalidate: () => revalidateEventHostPaths(hostCircles, eventId),
             });
             if (result.status === "noticeboard-unavailable") {
@@ -1267,17 +1294,15 @@ export async function updateEventAction(
                     message: result.cleanupPerformed
                         ? "Event updated after Noticeboard cleanup, but Noticeboard synchronization did not complete; some Noticeboard posts may already have been removed or updated."
                         : "Event updated, but Noticeboard synchronization did not complete; some Noticeboard posts may already have been updated.",
+                    searchIndexWarning,
+                    noticeboardSyncFailed: true,
                 };
             }
-            return { success: true, message: "Event published successfully" };
+            return { success: true, message: "Event published successfully", searchIndexWarning };
         } else {
             const uploaded = await uploadEventMedia();
             await deleteOldEventMedia();
-            const success = await updateEventDb(
-                eventId,
-                { ...updateData, images: [...parsedExistingMedia, ...uploaded] },
-                user,
-            );
+            const success = await saveEvent(uploaded);
             if (!success) return { success: false, message: "Failed to update event" };
         }
 
@@ -1285,6 +1310,7 @@ export async function updateEventAction(
         return {
             success: true,
             message: updateData.stage === "open" ? "Event published successfully" : "Event saved as draft",
+            searchIndexWarning,
         };
     } catch (error) {
         console.error("Error updating event:", error);

@@ -339,17 +339,18 @@ export default function EventForm({
                     JSON.stringify(Array.from(new Set([selectedCircleId, ...hostCircleIds].filter(Boolean)))),
                 );
 
-                let result: { success: boolean; message?: string; eventId?: string };
-                if (event?._id) {
-                    result = await updateEventAction(selectedCircle, event._id as string, fd);
-                } else {
-                    result = await createEventAction(selectedCircle, fd);
-                }
+                const result = event?._id
+                    ? await updateEventAction(selectedCircle, event._id as string, fd)
+                    : await createEventAction(selectedCircle, fd);
 
                 if (result.success) {
+                    const message = result.message || (event ? "Event updated." : "Event created.");
                     toast({
-                        title: "Success",
-                        description: result.message || (event ? "Event updated." : "Event created."),
+                        title:
+                            result.searchIndexWarning || result.noticeboardSyncFailed ? "Saved with warnings" : "Success",
+                        description: result.searchIndexWarning
+                            ? `${message} The search index could not be refreshed.`
+                            : message,
                     });
                     if (!event && result.eventId) {
                         router.push(`/circles/${selectedCircle}/events/${result.eventId}`);

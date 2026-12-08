@@ -65,6 +65,17 @@ assert.match(
     "editing retains its static capability while creation uses selected-host capabilities",
 );
 
+assert.match(
+    formSource,
+    /\[publishToNoticeboard, setPublishToNoticeboard\] = useState<boolean>\(\s*Boolean\(event\?\.noticeboardPostId \|\| Object\.keys\(event\?\.noticeboardPostIdsByCircleId \|\| \{\}\)\.length > 0\)/,
+    "reopening the editor checks the sharing box when the event has a saved Noticeboard backlink",
+);
+assert.match(
+    formSource,
+    /if \(result\.success\) \{[\s\S]*?result\.searchIndexWarning \|\| result\.noticeboardSyncFailed \? "Saved with warnings"/,
+    "saved events keep their success path even when an index or Noticeboard warning is present",
+);
+
 const popupSource = readFileSync("src/components/global-create/create-event-dialog.tsx", "utf8");
 assert.match(popupSource, /<EventForm showCirclePicker \/>/, "the global popup uses the capability-aware form");
 
