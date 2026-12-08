@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { completePendingRegistrationAction } from "@/components/forms/signup/pending-actions";
 import { SignupBrand } from "@/components/forms/signup/signup-brand";
@@ -22,7 +21,6 @@ export function PasswordCreationCard({
     preview?: boolean;
     previewState?: PreviewState;
 }) {
-    const router = useRouter();
     const [password, setPassword] = useState("");
     const [confirmation, setConfirmation] = useState("");
     const [showPassword, setShowPassword] = useState(false);
@@ -66,8 +64,7 @@ export function PasswordCreationCard({
             setConfirmation("");
             setSuccess(true);
             setMessage("Your account is ready. Taking you to Kamooni…");
-            router.replace(result.redirectTo || "/explore");
-            router.refresh();
+            window.location.replace(result.redirectTo || "/explore");
         } catch {
             setShowSupportLink(true);
             setMessage(
