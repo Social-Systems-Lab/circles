@@ -25,6 +25,7 @@ type Props = {
     showCirclePicker?: boolean;
     initialSelectedCircleId?: string;
     canPublish?: boolean;
+    initialNoticeboardShared?: boolean;
 };
 
 function toISOStringLocal(date: Date) {
@@ -60,6 +61,7 @@ export default function EventForm({
     showCirclePicker,
     initialSelectedCircleId,
     canPublish,
+    initialNoticeboardShared,
 }: Props) {
     console.log("EventForm mounted/updated. Event recurrence:", event?.recurrence);
     const [selectedCircle, setSelectedCircle] = useState<string | undefined>(circleHandle);
@@ -82,7 +84,11 @@ export default function EventForm({
     const [location, setLocation] = useState<Location | undefined>(event?.location);
     const [images, setImages] = useState<ImageItem[]>([]);
     const [publishToNoticeboard, setPublishToNoticeboard] = useState<boolean>(
-        Boolean(event?.noticeboardPostId || Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0),
+        Boolean(
+            initialNoticeboardShared ||
+                event?.noticeboardPostId ||
+                Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0,
+        ),
     );
     const [eligibleHostCircles, setEligibleHostCircles] = useState<EventHostCircleOption[]>([]);
     const [hostCircleIds, setHostCircleIds] = useState<string[]>(() =>
@@ -209,9 +215,13 @@ export default function EventForm({
 
     useEffect(() => {
         setPublishToNoticeboard(
-            Boolean(event?.noticeboardPostId || Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0),
+            Boolean(
+                initialNoticeboardShared ||
+                    event?.noticeboardPostId ||
+                    Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0,
+            ),
         );
-    }, [event?.noticeboardPostId, event?.noticeboardPostIdsByCircleId]);
+    }, [initialNoticeboardShared, event?.noticeboardPostId, event?.noticeboardPostIdsByCircleId]);
 
     useEffect(() => {
         let cancelled = false;

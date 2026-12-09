@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { orchestrateEventNoticeboardCleanup } from "./event-noticeboard-cleanup-orchestration";
 
@@ -201,6 +202,94 @@ async function main() {
         assert.equal(partial.remainingEntriesByCircleId[circles[2].toHexString()], posts[2]._id.toHexString());
         assert.equal(partial.destructiveEffectsPossible, true);
     }
+
+    // Defect 2: deterministic discovery feeds the existing validated deletion path.
+    const discoveryEventId = new ObjectId();
+    const discoveryPostId = (circleId: ObjectId) => {
+        const key = createHash("sha256")
+            .update(`circles:event-noticeboard:${discoveryEventId.toHexString()}:${circleId.toHexString()}`)
+            .digest("hex");
+        return new ObjectId(key.slice(0, 24));
+    };
+    const discoveryPosts = circles.slice(0, 2).map((circleId, index) => ({
+        ...posts[index],
+        _id: discoveryPostId(circleId),
+        internalPreviewId: discoveryEventId,
+        parentItemId: discoveryEventId,
+    }));
+    const unrelatedPost = {
+        ...posts[0],
+        _id: new ObjectId(),
+        title: "Unrelated ordinary Post",
+    };
+    const discoveryFindPostById = async (id: ObjectId) =>
+        [...discoveryPosts, unrelatedPost].find((post) => post._id.equals(id)) || null;
+
+    execution = run({
+        eventId: discoveryEventId,
+        noticeboardPostId: undefined,
+        noticeboardPostIdsByCircleId: undefined,
+        existingHostCircleIds: [circles[0], circles[1]],
+        requestedHostCircleIds: [circles[0]],
+        findPostById: discoveryFindPostById,
+        shouldDelete: (hostCircleId: string, requested?: readonly string[]) =>
+            !new Set(requested).has(hostCircleId),
+    });
+    const discoveredRemoval = await execution.result;
+    assert.equal(discoveredRemoval.status, "success", "discovered host-removal cleanup succeeds");
+    assert.deepEqual(execution.deleted, [discoveryPosts[1]._id.toHexString()], "only the removed host is deleted");
+    assert.equal(execution.deleted.includes(unrelatedPost._id.toHexString()), false, "unrelated Post is untouched");
+
+    execution = run({
+        eventId: discoveryEventId,
+        noticeboardPostId: undefined,
+        noticeboardPostIdsByCircleId: undefined,
+        existingHostCircleIds: [circles[0], circles[1]],
+        requestedHostCircleIds: [circles[0], circles[1]],
+        findPostById: discoveryFindPostById,
+    });
+    const discoveredUnshare = await execution.result;
+    assert.equal(discoveredUnshare.status, "success", "discovered unshare cleanup succeeds");
+    assert.deepEqual(
+        execution.deleted.sort(),
+        discoveryPosts.map((post) => post._id.toHexString()).sort(),
+        "unshare deletes every validated discovered announcement",
+    );
+
+    // Stale deterministic backlinks are forgotten, not treated as cleanup failures.
+    const staleEventId = new ObjectId();
+    const stalePrimaryPost = {
+        ...posts[0],
+        _id: new ObjectId(
+            createHash("sha256")
+                .update(`circles:event-noticeboard:${staleEventId.toHexString()}:${circles[0].toHexString()}`)
+                .digest("hex")
+                .slice(0, 24),
+        ),
+        internalPreviewId: staleEventId,
+        parentItemId: staleEventId,
+    };
+    const staleSecondPostId = new ObjectId(
+        createHash("sha256")
+            .update(`circles:event-noticeboard:${staleEventId.toHexString()}:${circles[1].toHexString()}`)
+            .digest("hex")
+            .slice(0, 24),
+    ).toHexString();
+    execution = run({
+        eventId: staleEventId,
+        noticeboardPostId: stalePrimaryPost._id.toHexString(),
+        noticeboardPostIdsByCircleId: {
+            [circles[0].toHexString()]: stalePrimaryPost._id.toHexString(),
+            [circles[1].toHexString()]: staleSecondPostId,
+        },
+        existingHostCircleIds: [circles[0], circles[1]],
+        requestedHostCircleIds: [circles[0], circles[1]],
+        findPostById: async (id: ObjectId) => (id.equals(stalePrimaryPost._id) ? stalePrimaryPost : null),
+    });
+    const staleResult = await execution.result;
+    assert.equal(staleResult.status, "success", "a deterministic stale backlink does not block cleanup");
+    assert.deepEqual(execution.deleted, [stalePrimaryPost._id.toHexString()], "only the existing validated Post is deleted");
+    assert.equal(execution.deleted.includes(staleSecondPostId), false, "no Post is deleted solely from a stale backlink");
 
     console.log("event noticeboard cleanup orchestration tests passed");
 }

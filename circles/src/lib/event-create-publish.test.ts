@@ -67,8 +67,13 @@ assert.match(
 
 assert.match(
     formSource,
-    /\[publishToNoticeboard, setPublishToNoticeboard\] = useState<boolean>\(\s*Boolean\(event\?\.noticeboardPostId \|\| Object\.keys\(event\?\.noticeboardPostIdsByCircleId \|\| \{\}\)\.length > 0\)/,
-    "reopening the editor checks the sharing box when the event has a saved Noticeboard backlink",
+    /\[publishToNoticeboard, setPublishToNoticeboard\] = useState<boolean>\(\s*Boolean\(\s*initialNoticeboardShared \|\|/,
+    "reopening the editor checks the sharing box for stored backlinks or existing announcements",
+);
+assert.match(
+    formSource,
+    /initialNoticeboardShared\?: boolean/,
+    "the editor accepts the server-derived announcement presence",
 );
 assert.match(
     formSource,
@@ -81,6 +86,18 @@ assert.match(popupSource, /<EventForm showCirclePicker \/>/, "the global popup u
 
 const createPageSource = readFileSync("src/app/circles/[handle]/events/create/page.tsx", "utf8");
 assert.match(createPageSource, /<EventForm[\s\S]*?initialSelectedCircleId=/, "full-page creation still uses EventForm");
+
+const editPageSource = readFileSync("src/app/circles/[handle]/events/[eventId]/edit/page.tsx", "utf8");
+assert.match(
+    editPageSource,
+    /hasEventNoticeboardAnnouncement\(/,
+    "the edit page checks deterministic announcements without relying on stored backlinks",
+);
+assert.match(
+    editPageSource,
+    /initialNoticeboardShared=\{hasExistingAnnouncements\}/,
+    "the edit page passes announcement presence to the form",
+);
 
 const actionsSource = readFileSync("src/app/circles/[handle]/events/actions.ts", "utf8");
 assert.match(actionsSource, /canCreateEvents: canCreate/, "host options expose create permission");

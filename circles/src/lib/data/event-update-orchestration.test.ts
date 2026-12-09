@@ -51,10 +51,12 @@ const productionBranchDecision = ({
     publicationRequested,
     noticeboardPostId,
     noticeboardPostIdsByCircleId,
+    hasUnlinkedAnnouncement = false,
 }: {
     publicationRequested: boolean;
     noticeboardPostId?: unknown;
     noticeboardPostIdsByCircleId?: unknown;
+    hasUnlinkedAnnouncement?: boolean;
 }) =>
     shouldOrchestrateEventNoticeboardUpdate({
         publicationRequested,
@@ -62,6 +64,7 @@ const productionBranchDecision = ({
             noticeboardPostId,
             noticeboardPostIdsByCircleId,
         }),
+        hasUnlinkedAnnouncement,
     });
 const run = (c: ReturnType<typeof counts>, overrides: Record<string, unknown> = {}, observed = trace()) =>
     orchestrateEventUpdate({
@@ -338,6 +341,11 @@ async function main() {
         productionBranchDecision({ publicationRequested: false }),
         false,
         "production branch leaves false-checkbox updates without stored state on the plain path",
+    );
+    assert.equal(
+        productionBranchDecision({ publicationRequested: false, hasUnlinkedAnnouncement: true }),
+        true,
+        "production branch enters cleanup for an unlinked announcement without stored backlinks",
     );
     for (const noticeboardPostIdsByCircleId of ["", "   ", [], 0, false]) {
         c = counts();
