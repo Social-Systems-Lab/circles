@@ -84,7 +84,10 @@ import { createCommentForAuthorizedPost } from "@/lib/data/discussion-comment-cr
 import { prepareAuthoredComment } from "@/lib/data/comment-write-policy";
 import { sanitizeCommentMentions } from "@/lib/data/comment-mention-policy";
 import { toCommentDto } from "@/lib/data/comment-dto";
-import { buildEventNoticeboardPostData } from "@/lib/event-noticeboard-post-policy";
+import {
+    buildEventInternalPreviewUrl,
+    buildEventNoticeboardPostData,
+} from "@/lib/event-noticeboard-post-policy";
 import { Comment } from "@/models/models";
 import { getTasksByEventId } from "@/lib/data/task";
 import {
@@ -128,6 +131,7 @@ import { executePreparedEventDeletionCleanup, prepareEventDeletionCleanup } from
 import {
     EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE,
     createOrReuseEventNoticeboardPost,
+    hasEventNoticeboardAnnouncement,
     hasStoredEventNoticeboardReferences,
     shouldOrchestrateEventNoticeboardUpdate,
 } from "@/lib/data/event-noticeboard-binding-orchestration";
@@ -434,11 +438,6 @@ const parseRequestedStage = (formData: FormData): "draft" | "review" | "open" | 
     return parseEventSubmitStage(formData.get("submitStage"));
 };
 
-const getEventInternalPreviewUrl = (circleHandle: string, eventId: string) => {
-    const baseUrl = (process.env.CIRCLES_URL || "http://localhost:3000").replace(/\/+$/, "");
-    return `${baseUrl}/circles/${circleHandle}/events/${eventId}?source=noticeboard`;
-};
-
 const getEligibleInviteCandidatesForCircle = async (
     circle: Circle,
     inviterDid: string,
@@ -503,7 +502,7 @@ const upsertEventNoticeboardPost = async ({
     const postData = buildEventNoticeboardPostData({
         event: { ...event, _id: eventId },
         feedId: feed._id.toString(),
-        internalPreviewUrl: getEventInternalPreviewUrl(circleHandle, eventId),
+        internalPreviewUrl: buildEventInternalPreviewUrl(circleHandle, eventId),
     });
     if (!postData) return null;
 
@@ -1193,9 +1192,19 @@ export async function updateEventAction(
 
         const noticeboardPublicationRequested = shouldPublishToNoticeboard(formData);
         const hasStoredNoticeboardState = hasStoredEventNoticeboardReferences(event);
+        const hasUnlinkedAnnouncement =
+            updateData.stage !== "draft" && !noticeboardPublicationRequested && !hasStoredNoticeboardState
+                ? await hasEventNoticeboardAnnouncement({
+                      eventId,
+                      primaryCircleId: event.circleId,
+                      hostCircleIds: event.hostCircleIds,
+                      findPostById: async (id) => Posts.findOne({ _id: id }, { projection: { _id: 1 } }),
+                  })
+                : false;
         const shouldOrchestrateNoticeboardUpdate = shouldOrchestrateEventNoticeboardUpdate({
             publicationRequested: noticeboardPublicationRequested,
             hasStoredNoticeboardState,
+            hasUnlinkedAnnouncement,
         });
 
         if (updateData.stage === "draft") {

@@ -1,5 +1,8 @@
 import type { Event, Post } from "@/models/models";
 
+export const buildEventInternalPreviewUrl = (circleHandle: string, eventId: string) =>
+    `/circles/${circleHandle}/events/${eventId}`;
+
 export function buildEventNoticeboardPostData({
     event,
     feedId,
