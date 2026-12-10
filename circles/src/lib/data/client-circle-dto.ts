@@ -21,6 +21,7 @@ import type {
 } from "@/models/models";
 import type { HumanityVerificationSummary } from "@/lib/data/proof-of-humanity";
 import { projectPublicLocation } from "@/lib/location-privacy";
+import type { MapVisibleCircle } from "@/lib/map-visibility";
 import { toCommentDto } from "./comment-dto";
 
 export type ClientCircleDto = Pick<
@@ -58,7 +59,7 @@ export type ClientCircleDto = Pick<
 export type PublicMapCircleDto = ClientCircleDto & {
     createdAt?: Date;
     metrics?: Omit<Metrics, "distance" | "proximity" | "rank">;
-    mapEligibility?: { profileComplete?: boolean };
+    mapEligibility?: MapVisibleCircle["mapEligibility"];
 };
 
 export type ClientParentCircleDto = Pick<Circle, "_id" | "name" | "handle" | "circleType">;
@@ -351,7 +352,7 @@ const buildPublicMapMetrics = (value: unknown): PublicMapCircleDto["metrics"] =>
 };
 
 export const buildPublicMapCircleDto = (
-    circle: Circle & { metrics?: Metrics; mapEligibility?: { profileComplete?: boolean } },
+    circle: MapVisibleCircle & { metrics?: Metrics },
 ): PublicMapCircleDto => {
     const dto = buildClientCircleDto(circle);
     const metrics = buildPublicMapMetrics(circle.metrics);
@@ -359,7 +360,9 @@ export const buildPublicMapCircleDto = (
         ...dto,
         ...(circle.createdAt instanceof Date ? { createdAt: new Date(circle.createdAt) } : {}),
         ...(metrics ? { metrics } : {}),
-        ...(circle.mapEligibility?.profileComplete === true ? { mapEligibility: { profileComplete: true } } : {}),
+        ...(circle.mapEligibility?.personalProfileEligible === true
+            ? { mapEligibility: { personalProfileEligible: true } }
+            : {}),
     };
 };
 

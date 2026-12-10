@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Circle, Metrics } from "@/models/models";
+import { isMapVisibleCircle, markMapEligiblePersonalProfile } from "@/lib/map-visibility";
 import { buildPinnedCircleDto, buildPublicMapCircleDto } from "./client-circle-dto";
 import { applyPublicMapMetricsAndSort } from "./public-map-metrics";
 
@@ -19,7 +20,6 @@ const makeRawCircle = (
     precision: number,
 ): Circle & {
     metrics: Metrics;
-    mapEligibility: { profileComplete: true };
 } =>
     ({
         _id: `circle-${precision}`,
@@ -52,8 +52,7 @@ const makeRawCircle = (
             recentness: 0.6,
             popularity: 0.7,
         },
-        mapEligibility: { profileComplete: true },
-    }) as unknown as Circle & { metrics: Metrics; mapEligibility: { profileComplete: true } };
+    }) as unknown as Circle & { metrics: Metrics };
 
 const assertPrivateDataAbsent = (value: unknown) => {
     const serialized = JSON.stringify(value);
@@ -91,14 +90,34 @@ for (const precision of [0, 1, 2, 3, 4]) {
 }
 
 test("public map DTO retains only non-location metrics and map eligibility", () => {
-    const result = buildPublicMapCircleDto(makeRawCircle(4));
+    const circle = makeRawCircle(4);
+    const result = buildPublicMapCircleDto({ ...markMapEligiblePersonalProfile(circle), metrics: circle.metrics });
     assert.deepEqual(result.metrics, {
         similarity: 0.3,
         recentness: 0.6,
         popularity: 0.7,
     });
-    assert.deepEqual(result.mapEligibility, { profileComplete: true });
+    assert.deepEqual(result.mapEligibility, { personalProfileEligible: true });
+    assert.equal(isMapVisibleCircle(result), true);
     assert.equal(result.createdAt?.toISOString(), "2026-01-02T03:04:05.000Z");
+});
+
+test("public map DTO requires the current eligibility flag", () => {
+    const circle = makeRawCircle(4);
+    const staleEligibility = { profileComplete: true, personalProfileEligible: false };
+    for (const result of [
+        buildPublicMapCircleDto(circle),
+        buildPublicMapCircleDto({ ...circle, mapEligibility: staleEligibility }),
+    ]) {
+        assert.equal(result.mapEligibility, undefined);
+        assert.equal(isMapVisibleCircle(result), false);
+    }
+});
+
+test("map eligibility preserves location privacy", () => {
+    const result = buildPublicMapCircleDto(markMapEligiblePersonalProfile(makeRawCircle(2)));
+    assert.equal(isMapVisibleCircle(result), true);
+    assert.equal(result.location?.lngLat, undefined);
 });
 
 test("near sorting does not encode hidden precision 0-3 coordinates", async () => {

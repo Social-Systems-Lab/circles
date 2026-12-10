@@ -32,7 +32,10 @@ import {
 import { SAFE_CIRCLE_PROJECTION } from "./circle";
 import { createInitialCommentShadow } from "./initial-comment-shadow";
 import { upsertVbdEvents } from "./vdb";
-import { runDerivedResourceVectorSafeMutation } from "./derived-vector-publication";
+import {
+    DerivedResourceEmbeddingUnavailableError,
+    runDerivedResourceVectorSafeMutation,
+} from "./derived-vector-publication";
 import { notifyEventInvitation } from "./notifications";
 import { getUserPrivate } from "./user";
 import { isAuthorized } from "../auth/auth";
@@ -970,14 +973,18 @@ export const inviteUsersToEvent = async (
     );
 };
 
-export const createEvent = async (data: Omit<Event, "_id" | "commentPostId">, inviter: Circle): Promise<Event> => {
+export const createEvent = async (
+    data: Omit<Event, "_id" | "commentPostId">,
+    inviter: Circle,
+    onEmbeddingUnavailable?: () => void,
+): Promise<Event> => {
     const eventToInsert = {
         ...data,
         createdAt: data.createdAt || new Date(),
         updatedAt: new Date(),
     };
     const result = await Events.insertOne(eventToInsert);
-    if (!result.insertedId) {
+    if (!result.acknowledged || !result.insertedId) {
         throw new Error("Failed to insert event into database.");
     }
 
@@ -1033,6 +1040,7 @@ export const createEvent = async (data: Omit<Event, "_id" | "commentPostId">, in
         await upsertVbdEvents([createdEvent as Event]);
     } catch (e) {
         console.error("Error upserting event to VDB:", e);
+        if (e instanceof DerivedResourceEmbeddingUnavailableError) onEmbeddingUnavailable?.();
     }
 
     // Handle invitations
@@ -1046,7 +1054,12 @@ export const createEvent = async (data: Omit<Event, "_id" | "commentPostId">, in
 /**
  * Update an event
  */
-export const updateEvent = async (eventId: string, updates: Partial<Event>, inviter: Circle): Promise<boolean> => {
+export const updateEvent = async (
+    eventId: string,
+    updates: Partial<Event>,
+    inviter: Circle,
+    onEmbeddingUnavailable?: () => void,
+): Promise<boolean> => {
     try {
         if (!ObjectId.isValid(eventId)) {
             console.error("Invalid eventId provided for update:", eventId);
@@ -1079,7 +1092,8 @@ export const updateEvent = async (eventId: string, updates: Partial<Event>, invi
                   kind: "events",
                   resourceId: eventId,
                   mutate,
-                  didMutate: (updateResult) => updateResult.matchedCount > 0,
+                  didMutate: (updateResult) => updateResult.acknowledged && updateResult.matchedCount > 0,
+                  onEmbeddingUnavailable,
               })
             : await mutate();
 
@@ -1092,7 +1106,7 @@ export const updateEvent = async (eventId: string, updates: Partial<Event>, invi
             }
         }
 
-        return result.matchedCount > 0 || result.modifiedCount > 0;
+        return result.acknowledged && result.matchedCount > 0;
     } catch (error) {
         console.error(`Error updating event (${eventId}):`, error);
         return false;

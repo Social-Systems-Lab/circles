@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
+import { isDuplicateKeyError } from "./feed-indexes";
 import {
     isEventNoticeboardBound,
     normalizeCanonicalObjectId,
@@ -46,10 +48,103 @@ export const hasStoredEventNoticeboardReferences = ({
 export const shouldOrchestrateEventNoticeboardUpdate = ({
     publicationRequested,
     hasStoredNoticeboardState,
+    hasUnlinkedAnnouncement = false,
 }: {
     publicationRequested: boolean;
     hasStoredNoticeboardState: boolean;
-}): boolean => publicationRequested || hasStoredNoticeboardState;
+    hasUnlinkedAnnouncement?: boolean;
+}): boolean => publicationRequested || hasStoredNoticeboardState || hasUnlinkedAnnouncement;
+
+// A post insert can succeed before its Event backlink is written. Retries and
+// concurrent requests converge on the same Mongo _id, scoped to the Event and host.
+export const buildEventNoticeboardPostId = (eventId: string, circleId: string): string | null => {
+    const canonicalEventId = normalizeCanonicalObjectId(eventId);
+    const canonicalCircleId = normalizeCanonicalObjectId(circleId);
+    if (!canonicalEventId || !canonicalCircleId) return null;
+
+    const key = createHash("sha256")
+        .update(`circles:event-noticeboard:${canonicalEventId}:${canonicalCircleId}`)
+        .digest("hex");
+    return new ObjectId(key.slice(0, 24)).toHexString();
+};
+
+// Existence-only probe for the unshare decision. Cleanup revalidates the binding
+// before any Post is deleted.
+export async function hasEventNoticeboardAnnouncement({
+    eventId: rawEventId,
+    primaryCircleId: rawPrimaryCircleId,
+    hostCircleIds: rawHostCircleIds,
+    findPostById,
+}: {
+    eventId: unknown;
+    primaryCircleId: unknown;
+    hostCircleIds: unknown;
+    findPostById: (id: ObjectId) => Promise<EventNoticeboardPostBinding | null>;
+}): Promise<boolean> {
+    const eventId = normalizeCanonicalObjectId(rawEventId);
+    const primaryCircleId = normalizeCanonicalObjectId(rawPrimaryCircleId);
+    const hostCircleIds = primaryCircleId
+        ? normalizeExistingHostIds(rawHostCircleIds, primaryCircleId)
+        : null;
+    if (!eventId || !primaryCircleId || !hostCircleIds) return false;
+
+    for (const hostCircleId of hostCircleIds) {
+        const postId = buildEventNoticeboardPostId(eventId, hostCircleId);
+        if (!postId) return false;
+        if (await findPostById(new ObjectId(postId))) return true;
+    }
+    return false;
+}
+
+export async function createOrReuseEventNoticeboardPost({
+    eventId: rawEventId,
+    circleId: rawCircleId,
+    feed,
+    findPost,
+    createPost,
+    updatePost,
+}: {
+    eventId: string;
+    circleId: string;
+    feed: EventNoticeboardFeedBinding;
+    findPost: (id: ObjectId) => Promise<EventNoticeboardPostBinding | null>;
+    createPost: (id: ObjectId) => Promise<unknown>;
+    updatePost: (id: string) => Promise<void>;
+}): Promise<string> {
+    const eventId = normalizeCanonicalObjectId(rawEventId);
+    const circleId = normalizeCanonicalObjectId(rawCircleId);
+    if (!eventId || !circleId) throw new Error(EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE);
+
+    const postId = buildEventNoticeboardPostId(eventId, circleId);
+    if (!postId) throw new Error(EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE);
+    const id = new ObjectId(postId);
+    let post = await findPost(id);
+    if (!post) {
+        try {
+            await createPost(id);
+            return postId;
+        } catch (error) {
+            if (!isDuplicateKeyError(error)) throw error;
+            post = await findPost(id);
+        }
+    }
+
+    if (
+        post?.parentItemType !== "event" ||
+        normalizeCanonicalObjectId(post.parentItemId) !== eventId ||
+        !isEventNoticeboardBound({
+            storedNoticeboardPostId: postId,
+            post,
+            feed,
+            expectedEventId: eventId,
+            expectedCircleId: circleId,
+        })
+    ) {
+        throw new Error(EVENT_NOTICEBOARD_UNAVAILABLE_MESSAGE);
+    }
+    await updatePost(postId);
+    return postId;
+}
 
 const normalizeIdList = (values: unknown): string[] | null => {
     if (!Array.isArray(values)) return null;
@@ -119,13 +214,58 @@ export const resolveEventNoticeboardBindings = async ({
     if (hasPrimary && !primaryPostId) return null;
     if (hasStoredMapEntries && !hasPrimary) return null;
     const mapPrimaryPostId = canonicalMap[primaryCircleId];
-    if (hasStoredMapEntries && !mapPrimaryPostId) return null;
     if (hasPrimary && mapPrimaryPostId && mapPrimaryPostId !== primaryPostId) return null;
     if (hasPrimary && !hasStoredMapEntries) {
         const priorOwner = postOwners.get(primaryPostId!);
         if (priorOwner && priorOwner !== primaryCircleId) return null;
         canonicalMap[primaryCircleId] = primaryPostId!;
         postOwners.set(primaryPostId!, primaryCircleId);
+    }
+
+    // Cleanup can delete the announcement Posts and then fail to clear/update the
+    // backlink map. A missing referenced Post is forgotten only when its ID is the
+    // deterministic announcement ID for this Event and host. Random/legacy IDs stay
+    // fail-closed, and no additional Posts are discovered or deleted from this path.
+    let primaryStaleBacklink = false;
+    for (const [hostCircleId, postId] of Object.entries(canonicalMap)) {
+        const post = await findPostById(new ObjectId(postId));
+        if (post) continue;
+        const deterministicPostId = buildEventNoticeboardPostId(eventId, hostCircleId);
+        if (deterministicPostId !== postId) return null;
+        delete canonicalMap[hostCircleId];
+        postOwners.delete(postId);
+        if (hostCircleId === primaryCircleId) primaryStaleBacklink = true;
+    }
+    if (hasStoredMapEntries && !canonicalMap[primaryCircleId] && !primaryStaleBacklink) return null;
+
+    // A Post insert can succeed before its Event backlink is written. Discover only
+    // deterministic announcements for the Event's existing authorized hosts; never
+    // query by parentItemId or broaden cleanup to former hosts or legacy random IDs.
+    for (const hostCircleId of existingHostCircleIds) {
+        if (canonicalMap[hostCircleId]) continue;
+        const candidatePostId = buildEventNoticeboardPostId(eventId, hostCircleId);
+        if (!candidatePostId) continue;
+        const candidate = await findPostById(new ObjectId(candidatePostId));
+        if (!candidate) continue;
+        if (
+            candidate.parentItemType !== "event" ||
+            normalizeCanonicalObjectId(candidate.parentItemId) !== eventId
+        )
+            continue;
+        const candidateFeedId = normalizeCanonicalObjectId(candidate.feedId);
+        if (!candidateFeedId) continue;
+        const candidateFeed = await findFeedById(new ObjectId(candidateFeedId));
+        if (
+            !isEventNoticeboardBound({
+                storedNoticeboardPostId: candidatePostId,
+                post: candidate,
+                feed: candidateFeed,
+                expectedEventId: eventId,
+                expectedCircleId: hostCircleId,
+            })
+        )
+            continue;
+        canonicalMap[hostCircleId] = candidatePostId;
     }
 
     const currentIds = new Set(existingHostCircleIds);
