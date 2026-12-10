@@ -5,6 +5,8 @@ import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
 import { features } from "@/lib/data/constants";
 import { getEventAction } from "@/app/circles/[handle]/events/actions";
 import { canManageEvent, normalizeEventHostCircleIds } from "@/lib/data/event";
+import { Posts } from "@/lib/data/db";
+import { hasEventNoticeboardAnnouncement } from "@/lib/data/event-noticeboard-binding-orchestration";
 import EventForm from "@/components/modules/events/event-form";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
@@ -55,6 +57,13 @@ export default async function EditEventPage(props: PageProps) {
         );
     }
 
+    const hasExistingAnnouncements = await hasEventNoticeboardAnnouncement({
+        eventId: event._id,
+        primaryCircleId: event.circleId,
+        hostCircleIds: event.hostCircleIds,
+        findPostById: async (id) => Posts.findOne({ _id: id }, { projection: { _id: 1 } }),
+    });
+
     return (
         <div className="formatted flex h-full w-full flex-col">
             <div className="mb-4 flex items-center p-4">
@@ -68,7 +77,12 @@ export default async function EditEventPage(props: PageProps) {
             </div>
 
             <div className="p-4">
-                <EventForm circleHandle={circle.handle!} event={event} canPublish={canPublish} />
+                <EventForm
+                    circleHandle={circle.handle!}
+                    event={event}
+                    canPublish={canPublish}
+                    initialNoticeboardShared={hasExistingAnnouncements}
+                />
             </div>
         </div>
     );

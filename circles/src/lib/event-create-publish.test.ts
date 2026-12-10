@@ -65,11 +65,39 @@ assert.match(
     "editing retains its static capability while creation uses selected-host capabilities",
 );
 
+assert.match(
+    formSource,
+    /\[publishToNoticeboard, setPublishToNoticeboard\] = useState<boolean>\(\s*Boolean\(\s*initialNoticeboardShared \|\|/,
+    "reopening the editor checks the sharing box for stored backlinks or existing announcements",
+);
+assert.match(
+    formSource,
+    /initialNoticeboardShared\?: boolean/,
+    "the editor accepts the server-derived announcement presence",
+);
+assert.match(
+    formSource,
+    /if \(result\.success\) \{[\s\S]*?result\.searchIndexWarning \|\| result\.noticeboardSyncFailed \? "Saved with warnings"/,
+    "saved events keep their success path even when an index or Noticeboard warning is present",
+);
+
 const popupSource = readFileSync("src/components/global-create/create-event-dialog.tsx", "utf8");
 assert.match(popupSource, /<EventForm showCirclePicker \/>/, "the global popup uses the capability-aware form");
 
 const createPageSource = readFileSync("src/app/circles/[handle]/events/create/page.tsx", "utf8");
 assert.match(createPageSource, /<EventForm[\s\S]*?initialSelectedCircleId=/, "full-page creation still uses EventForm");
+
+const editPageSource = readFileSync("src/app/circles/[handle]/events/[eventId]/edit/page.tsx", "utf8");
+assert.match(
+    editPageSource,
+    /hasEventNoticeboardAnnouncement\(/,
+    "the edit page checks deterministic announcements without relying on stored backlinks",
+);
+assert.match(
+    editPageSource,
+    /initialNoticeboardShared=\{hasExistingAnnouncements\}/,
+    "the edit page passes announcement presence to the form",
+);
 
 const actionsSource = readFileSync("src/app/circles/[handle]/events/actions.ts", "utf8");
 assert.match(actionsSource, /canCreateEvents: canCreate/, "host options expose create permission");

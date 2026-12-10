@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { ObjectId } from "mongodb";
+import {
+    publishEligibleDerivedResourceVectors,
+    runDerivedResourceVectorSafeMutation,
+} from "./derived-vector-publication";
 import { deleteEventMediaWithFailurePropagation, orchestrateEventUpdate } from "./event-update-orchestration";
 import {
+    createOrReuseEventNoticeboardPost,
     hasStoredEventNoticeboardReferences,
     shouldOrchestrateEventNoticeboardUpdate,
 } from "./event-noticeboard-binding-orchestration";
@@ -46,10 +51,12 @@ const productionBranchDecision = ({
     publicationRequested,
     noticeboardPostId,
     noticeboardPostIdsByCircleId,
+    hasUnlinkedAnnouncement = false,
 }: {
     publicationRequested: boolean;
     noticeboardPostId?: unknown;
     noticeboardPostIdsByCircleId?: unknown;
+    hasUnlinkedAnnouncement?: boolean;
 }) =>
     shouldOrchestrateEventNoticeboardUpdate({
         publicationRequested,
@@ -57,6 +64,7 @@ const productionBranchDecision = ({
             noticeboardPostId,
             noticeboardPostIdsByCircleId,
         }),
+        hasUnlinkedAnnouncement,
     });
 const run = (c: ReturnType<typeof counts>, overrides: Record<string, unknown> = {}, observed = trace()) =>
     orchestrateEventUpdate({
@@ -107,7 +115,145 @@ const run = (c: ReturnType<typeof counts>, overrides: Record<string, unknown> = 
         ...overrides,
     });
 
+async function testNoticeboardAfterEmbeddingFailure() {
+    const id = eventId.toHexString();
+    const hostId = circles[0].toHexString();
+    const announcements = new Map<string, (typeof posts)[number]>();
+    const event: { noticeboardPostId?: string; noticeboardPostIdsByCircleId?: Record<string, string> } = {};
+    const operations: string[] = [];
+    let failBacklinks = false;
+    let savedTitle = "Original Event";
+    let embeddingWarnings = 0;
+    let announcementWrites = 0;
+    let failure: "mongo" | "purge" | "privacy" | undefined;
+
+    const ensureAnnouncement = (eventKey = id) =>
+        createOrReuseEventNoticeboardPost({
+            eventId: eventKey,
+            circleId: hostId,
+            feed: feeds[0],
+            findPost: async (key) => announcements.get(key.toHexString()) ?? null,
+            createPost: async (key) => {
+                if (announcements.has(key.toHexString())) {
+                    throw Object.assign(new Error("duplicate _id"), { code: 11000 });
+                }
+                announcements.set(key.toHexString(), { ...posts[0], _id: key });
+                announcementWrites++;
+            },
+            updatePost: async (key) => {
+                assert.ok(announcements.has(key));
+            },
+        });
+
+    const save = (title: string) =>
+        run(counts(), {
+            noticeboardPostId: event.noticeboardPostId,
+            noticeboardPostIdsByCircleId: event.noticeboardPostIdsByCircleId,
+            existingHostCircleIds: [hostId],
+            requestedHostCircleIds: [hostId],
+            findPostById: async (key: ObjectId) => announcements.get(key.toHexString()) ?? null,
+            updateEvent: async () => {
+                const write = await runDerivedResourceVectorSafeMutation(
+                    {
+                        kind: "events",
+                        resourceId: id,
+                        mutate: async () => {
+                            if (failure === "mongo") throw new Error("MongoDB write failed");
+                            operations.push("mongo-write");
+                            savedTitle = title;
+                            return { acknowledged: true, matchedCount: 1 };
+                        },
+                        didMutate: (result) => result.acknowledged && result.matchedCount > 0,
+                        onEmbeddingUnavailable: () => {
+                            embeddingWarnings++;
+                        },
+                    },
+                    {
+                        deleteResources: async () => {
+                            operations.push("index-delete");
+                        },
+                        assertResourcesAbsent: async () => {
+                            operations.push("index-verify");
+                            if (failure === "purge") throw new Error("Index removal could not be verified");
+                        },
+                        reconcileResource: async () => {
+                            const resource = { _id: eventId };
+                            await publishEligibleDerivedResourceVectors([resource], {
+                                loadEligibleCanonicalResources: async () => {
+                                    if (failure === "privacy") throw new Error("Owner eligibility could not be verified");
+                                    return [resource];
+                                },
+                                preparePublication: async () => {},
+                                formatResource: () => savedTitle,
+                                embedTexts: async () => {
+                                    const response = Response.json({ code: "invalid_api_key" }, { status: 401 });
+                                    operations.push(`embedding-${response.status}`);
+                                    // Match the production adapter's result for a rejected request.
+                                    return [];
+                                },
+                                buildPoint: () => assert.fail("failed embedding must never produce a point"),
+                                upsertPoints: async () => assert.fail("failed embedding must never publish a point"),
+                                deleteResources: async () => {},
+                                assertResourcesAbsent: async () => {},
+                            });
+                        },
+                    },
+                );
+                return write.acknowledged && write.matchedCount > 0;
+            },
+            synchronizeHost: async (_host: string, binding?: { postId: string }) => {
+                operations.push("noticeboard");
+                return binding?.postId ?? ensureAnnouncement();
+            },
+            writeNoticeboardBacklinks: async (map: Record<string, string>, primaryPostId: string) => {
+                if (failBacklinks) throw new Error("Noticeboard backlink write failed");
+                event.noticeboardPostIdsByCircleId = map;
+                event.noticeboardPostId = primaryPostId;
+            },
+        });
+
+    for (failure of ["mongo", "purge", "privacy"] as const) {
+        assert.equal((await save("Changed Event")).status, "post-cleanup-operation-failed");
+        assert.equal(announcements.size, 0, `${failure} failure must not publish a post`);
+        assert.equal(embeddingWarnings, 0, `${failure} failure must not become an embedding warning`);
+    }
+    failure = undefined;
+    operations.length = 0;
+
+    failBacklinks = true;
+    const partial = await save("Published Event");
+    assert.ok(partial.status === "noticeboard-sync-failed");
+    assert.equal(partial.sourceMutationCompleted, true);
+    assert.equal(savedTitle, "Published Event");
+    assert.equal(embeddingWarnings, 1);
+    assert.deepEqual(operations, ["index-delete", "index-verify", "mongo-write", "embedding-401", "noticeboard"]);
+    assert.equal(event.noticeboardPostId, undefined);
+    assert.equal(announcements.size, 1, "an insert can succeed before backlink persistence fails");
+
+    failBacklinks = false;
+    assert.equal((await save("Published Event")).status, "success");
+    const firstPostId = event.noticeboardPostIdsByCircleId?.[hostId];
+    assert.ok(firstPostId && announcements.has(firstPostId));
+    assert.equal(event.noticeboardPostId, firstPostId);
+    assert.equal(Boolean(event.noticeboardPostId || Object.keys(event.noticeboardPostIdsByCircleId || {}).length), true);
+    assert.equal((await save("Edited Event")).status, "success");
+    assert.equal(event.noticeboardPostId, firstPostId);
+    assert.equal(savedTitle, "Edited Event");
+    assert.equal(announcementWrites, 1, "retry and subsequent edit reuse the one announcement");
+
+    announcements.clear();
+    assert.deepEqual(await Promise.all([ensureAnnouncement(), ensureAnnouncement(id.toUpperCase())]), [
+        firstPostId,
+        firstPostId,
+    ]);
+    assert.equal(announcementWrites, 2, "concurrent inserts converge on one additional announcement");
+    const savedPost = announcements.get(firstPostId)!;
+    announcements.set(firstPostId, { ...savedPost, feedId: feeds[1]._id });
+    await assert.rejects(ensureAnnouncement(), /Noticeboard unavailable/, "a mismatched post cannot be claimed");
+}
+
 async function main() {
+    await testNoticeboardAfterEmbeddingFailure();
     let c = counts();
     let observed = trace();
     assert.equal((await run(c, {}, observed)).status, "success");
@@ -195,6 +341,11 @@ async function main() {
         productionBranchDecision({ publicationRequested: false }),
         false,
         "production branch leaves false-checkbox updates without stored state on the plain path",
+    );
+    assert.equal(
+        productionBranchDecision({ publicationRequested: false, hasUnlinkedAnnouncement: true }),
+        true,
+        "production branch enters cleanup for an unlinked announcement without stored backlinks",
     );
     for (const noticeboardPostIdsByCircleId of ["", "   ", [], 0, false]) {
         c = counts();
