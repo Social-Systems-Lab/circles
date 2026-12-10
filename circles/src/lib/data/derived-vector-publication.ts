@@ -60,6 +60,12 @@ const deleteAndVerify = async (
     if (errors.length > 1) throw new AggregateError(errors, "Derived public-vector cleanup failed.");
 };
 
+export class DerivedResourceEmbeddingUnavailableError extends Error {
+    constructor() {
+        super("Failed to generate all public resource embeddings.");
+    }
+}
+
 export async function publishEligibleDerivedResourceVectors<TResource extends VectorResource, TEmbedding, TPoint>(
     resources: TResource[],
     dependencies: DerivedVectorPublicationDependencies<TResource, TEmbedding, TPoint>,
@@ -75,7 +81,7 @@ export async function publishEligibleDerivedResourceVectors<TResource extends Ve
 
     await dependencies.preparePublication();
     const embeddings = await dependencies.embedTexts(eligible.map(dependencies.formatResource));
-    if (embeddings.length !== eligible.length) throw new Error("Failed to generate all public resource embeddings.");
+    if (embeddings.length !== eligible.length) throw new DerivedResourceEmbeddingUnavailableError();
 
     await dependencies.upsertPoints(
         eligible.map((resource, index) => dependencies.buildPoint(resource, embeddings[index])),
@@ -140,6 +146,7 @@ export async function runDerivedResourceVectorSafeMutation<TResult>(
         beforeMutation?: () => Promise<void>;
         mutate: () => Promise<TResult>;
         didMutate: (result: TResult) => boolean;
+        onEmbeddingUnavailable?: () => void;
     },
     dependencies?: {
         deleteResources: (kind: DerivedVectorKind, ids: string[]) => Promise<void>;
@@ -174,6 +181,15 @@ export async function runDerivedResourceVectorSafeMutation<TResult>(
     await deps.assertResourcesAbsent(input.kind, [resourceId]);
     await input.beforeMutation?.();
     const result = await input.mutate();
-    if (input.didMutate(result)) await deps.reconcileResource(input.kind, resourceId);
+    if (input.didMutate(result)) {
+        try {
+            await deps.reconcileResource(input.kind, resourceId);
+        } catch (error) {
+            if (!input.onEmbeddingUnavailable || !(error instanceof DerivedResourceEmbeddingUnavailableError)) {
+                throw error;
+            }
+            input.onEmbeddingUnavailable();
+        }
+    }
     return result;
 }

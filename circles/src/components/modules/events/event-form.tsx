@@ -25,6 +25,7 @@ type Props = {
     showCirclePicker?: boolean;
     initialSelectedCircleId?: string;
     canPublish?: boolean;
+    initialNoticeboardShared?: boolean;
 };
 
 function toISOStringLocal(date: Date) {
@@ -60,6 +61,7 @@ export default function EventForm({
     showCirclePicker,
     initialSelectedCircleId,
     canPublish,
+    initialNoticeboardShared,
 }: Props) {
     console.log("EventForm mounted/updated. Event recurrence:", event?.recurrence);
     const [selectedCircle, setSelectedCircle] = useState<string | undefined>(circleHandle);
@@ -82,7 +84,11 @@ export default function EventForm({
     const [location, setLocation] = useState<Location | undefined>(event?.location);
     const [images, setImages] = useState<ImageItem[]>([]);
     const [publishToNoticeboard, setPublishToNoticeboard] = useState<boolean>(
-        Boolean(event?.noticeboardPostId || Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0),
+        Boolean(
+            initialNoticeboardShared ||
+                event?.noticeboardPostId ||
+                Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0,
+        ),
     );
     const [eligibleHostCircles, setEligibleHostCircles] = useState<EventHostCircleOption[]>([]);
     const [hostCircleIds, setHostCircleIds] = useState<string[]>(() =>
@@ -209,9 +215,13 @@ export default function EventForm({
 
     useEffect(() => {
         setPublishToNoticeboard(
-            Boolean(event?.noticeboardPostId || Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0),
+            Boolean(
+                initialNoticeboardShared ||
+                    event?.noticeboardPostId ||
+                    Object.keys(event?.noticeboardPostIdsByCircleId || {}).length > 0,
+            ),
         );
-    }, [event?.noticeboardPostId, event?.noticeboardPostIdsByCircleId]);
+    }, [initialNoticeboardShared, event?.noticeboardPostId, event?.noticeboardPostIdsByCircleId]);
 
     useEffect(() => {
         let cancelled = false;
@@ -339,17 +349,18 @@ export default function EventForm({
                     JSON.stringify(Array.from(new Set([selectedCircleId, ...hostCircleIds].filter(Boolean)))),
                 );
 
-                let result: { success: boolean; message?: string; eventId?: string };
-                if (event?._id) {
-                    result = await updateEventAction(selectedCircle, event._id as string, fd);
-                } else {
-                    result = await createEventAction(selectedCircle, fd);
-                }
+                const result = event?._id
+                    ? await updateEventAction(selectedCircle, event._id as string, fd)
+                    : await createEventAction(selectedCircle, fd);
 
                 if (result.success) {
+                    const message = result.message || (event ? "Event updated." : "Event created.");
                     toast({
-                        title: "Success",
-                        description: result.message || (event ? "Event updated." : "Event created."),
+                        title:
+                            result.searchIndexWarning || result.noticeboardSyncFailed ? "Saved with warnings" : "Success",
+                        description: result.searchIndexWarning
+                            ? `${message} The search index could not be refreshed.`
+                            : message,
                     });
                     if (!event && result.eventId) {
                         router.push(`/circles/${selectedCircle}/events/${result.eventId}`);
