@@ -78,11 +78,11 @@ assert.match(
     "the reused upload action remains the established implementation",
 );
 const profileUpdateAction = photoAction.slice(photoAction.indexOf("export const updateCircleField"));
-assert.ok(
-    profileUpdateAction.indexOf('ownerCircle.circleType === "user" && ownerCircle.did !== userDid') <
-        profileUpdateAction.indexOf("saveCircleOwnedFile({"),
-    "personal-profile ownership is checked before storing uploaded media",
+const ownershipCheck = profileUpdateAction.indexOf(
+    'if (ownerCircle.circleType === "user" && ownerCircle.did !== userDid) {',
 );
+const persistenceCall = profileUpdateAction.indexOf("await persistCircleFieldEdit(ownerCircle, ownerId, userDid, edit)");
+assert.ok(ownershipCheck >= 0 && persistenceCall > ownershipCheck, "ownership is checked before storing media");
 assert.match(
     mediaStorage,
     /catch \(error\)[\s\S]*?cleanupRollback \?\? cleanup\)\(\[\.\.\.new Set\(rollbackUrls\)\][\s\S]*?throw error/,

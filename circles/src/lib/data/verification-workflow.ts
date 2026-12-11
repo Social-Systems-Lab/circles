@@ -1,4 +1,5 @@
 import { Circles, db } from "@/lib/data/db";
+import { isPlatformAdminAccount, platformAdminAccountFilter } from "@/lib/auth/superadmin";
 import { activateUserAccount } from "@/lib/data/account-lifecycle";
 import { sendEmail } from "@/lib/data/email";
 import { sendNotifications } from "@/lib/data/notifications";
@@ -170,15 +171,13 @@ const getOrganizationClaimReview = (circle?: Partial<Circle> | null) => {
 };
 
 export async function getVerificationAdmins(excludeDid?: string): Promise<UserPrivate[]> {
-    const query: Record<string, unknown> = { isAdmin: true, circleType: "user" };
-    if (excludeDid) {
-        query.did = { $ne: excludeDid };
-    }
-
-    const admins = await db.collection<Circle>("circles").find(query).toArray();
-    return (await Promise.all(admins.map((admin) => getUserPrivate(admin.did!)))).filter(
-        (admin): admin is UserPrivate => Boolean(admin?.did),
-    );
+    const admins = await Circles.find({
+        ...platformAdminAccountFilter,
+        ...(excludeDid ? { did: { $ne: excludeDid } } : {}),
+    }).toArray();
+    const adminDids = admins.map((admin) => admin.did).filter((did): did is string => typeof did === "string" && !!did);
+    const recipients = await Promise.all(adminDids.map(getUserPrivate));
+    return recipients.filter((admin) => isPlatformAdminAccount(admin));
 }
 
 export async function getLatestVerificationRequestForUser(userDid: string): Promise<VerificationRequest | null> {
@@ -399,7 +398,7 @@ export async function addAdminVerificationMessage(params: {
     }
 
     const admin = await getUserPrivate(params.adminDid);
-    if (!admin.isAdmin) {
+    if (!isPlatformAdminAccount(admin)) {
         throw new Error("Unauthorized.");
     }
 
@@ -477,7 +476,7 @@ export async function approveVerificationRequest(params: { requestId: string; ad
     }
 
     const admin = await getUserPrivate(params.adminDid);
-    if (!admin.isAdmin) {
+    if (!isPlatformAdminAccount(admin)) {
         throw new Error("Unauthorized.");
     }
 
@@ -560,7 +559,7 @@ export async function rejectVerificationRequest(params: {
     }
 
     const admin = await getUserPrivate(params.adminDid);
-    if (!admin.isAdmin) {
+    if (!isPlatformAdminAccount(admin)) {
         throw new Error("Unauthorized.");
     }
 

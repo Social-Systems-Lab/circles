@@ -149,7 +149,7 @@ const adminCircleReadAction = adminActions.slice(adminActions.indexOf("export as
 assert.match(adminCircleReadAction, /getAuthenticatedUserDid\(\)/, "admin circle reads require an authenticated user");
 assert.match(
     adminCircleReadAction,
-    /if \(!user\?\.isAdmin\) throw new Error\("Unauthorized"\)/,
+    /if \(!\(await isSuperAdminDid\(userDid\)\)\) throw new Error\("Unauthorized"\)/,
     "admin circle reads enforce admin authorization",
 );
 

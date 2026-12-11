@@ -18,7 +18,7 @@ import {
     USERS_DIR,
 } from "./auth";
 import { Circles } from "../data/db";
-import { getUserPrivate } from "../data/user";
+import { isSuperAdminDid } from "./superadmin";
 
 // Schema for the initiatePasswordReset action input
 const initiateResetSchema = z.object({
@@ -42,8 +42,7 @@ export async function initiatePasswordReset(userId: string): Promise<InitiateRes
         if (!userDid) {
             throw new Error("Unauthorized: You do not have permission to access this resource.");
         }
-        let currentUser = await getUserPrivate(userDid);
-        if (!currentUser.isAdmin) {
+        if (!(await isSuperAdminDid(userDid))) {
             throw new Error("Unauthorized: You do not have permission to access this resource.");
         }
 

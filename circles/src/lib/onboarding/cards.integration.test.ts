@@ -135,7 +135,7 @@ if (integrationTestOptedIn) {
 
     const fixtureProfileIds = new Set<string>();
     const pngBytes = Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pV8AAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWMQUHBoAGEGGAMAHvIDwZw5hGcAAAAASUVORK5CYII=",
         "base64",
     );
 

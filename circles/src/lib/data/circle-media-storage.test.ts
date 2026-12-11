@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { ObjectId } from "mongodb";
+import sharp from "sharp";
+import { prepareCirclePicture } from "./circle-picture";
 import type { Circle } from "@/models/models";
 
 const originalIsBuild = process.env.IS_BUILD;
@@ -22,19 +24,36 @@ const circle = (overrides: Partial<Circle> = {}): Circle => ({
 
 async function run(ownerCircle: Circle, member: boolean) {
     const [, , { saveCircleOwnedFile }] = await productionModules;
+    const picture = await prepareCirclePicture(new File(
+        [Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWMQUHBoAGEGGAMAHvIDwZw5hGcAAAAASUVORK5CYII=", "base64")],
+        "fixture.png",
+        { type: "image/png" },
+    ));
     const calls = { member: 0, public: 0, private: 0 };
     const result = await saveCircleOwnedFile(
-        { actorDid: "did:actor", ownerCircle, file, fileName: "image", overwrite: true, resourceType: "circle" },
+        { actorDid: "did:actor", ownerCircle, file: picture, fileName: "image", overwrite: true, resourceType: "circle" },
         {
-            isMember: async () => ((calls.member += 1), member),
-            savePublic: async () => {
+            isMember: async (did, ownerId) => {
+                assert.equal(did, "did:actor");
+                assert.equal(ownerId, circleId);
+                calls.member += 1;
+                return member;
+            },
+            savePublic: async (uploaded: File, _name, ownerId) => {
                 calls.public += 1;
+                assert.equal(ownerId, circleId);
+                assert.equal(uploaded.type, "image/png");
+                assert.equal((await sharp(Buffer.from(await uploaded.arrayBuffer())).metadata()).format, "png");
                 return { originalName: "photo.png", fileName: "public.png", url: `/storage/${circleId}/public.png` };
             },
             savePrivate: async (input) => {
                 calls.private += 1;
                 assert.equal(input.circleId, circleId);
                 assert.equal(input.uploadedByDid, "did:actor");
+                assert.equal(input.contentType, "image/png");
+                assert.equal(input.originalName, "picture.png");
+                assert.ok(input.file instanceof File);
+                assert.equal((await sharp(Buffer.from(await input.file.arrayBuffer())).metadata()).format, "png");
                 return {
                     mediaId: new ObjectId().toHexString(),
                     storageClass: "private",
@@ -236,14 +255,18 @@ async function main() {
             assert.equal(privateRecords.has(mediaId), true, "foreign private media survives Circle cleanup");
         }
         await deleteCircleOwnedMedia(
-            { url: "/storage/owner/public.png", expectedCircleId: circleId },
+            { url: `https://configured.example/storage/${circleId}/public.png`, expectedCircleId: circleId },
+            ownerAwareDependencies,
+        );
+        await deleteCircleOwnedMedia(
+            { url: `/storage/${foreignCircleId}/public.png`, expectedCircleId: circleId },
             ownerAwareDependencies,
         );
         await deleteCircleOwnedMedia(
             { url: "https://external.example/image.png", expectedCircleId: circleId },
             ownerAwareDependencies,
         );
-        assert.equal(publicDeletes, 1, "public owned media still uses public deletion and external media is ignored");
+        assert.equal(publicDeletes, 1, "only the owning Circle's public media reaches deletion");
         assert.deepEqual(
             { privateObjectDeletes, privateMetadataDeletes },
             { privateObjectDeletes: 1, privateMetadataDeletes: 1 },
