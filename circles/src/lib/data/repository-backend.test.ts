@@ -12,10 +12,12 @@ import { MongoClient, ObjectId } from "mongodb";
 import { createPrivateMediaGetHandler } from "@/app/private-media/[mediaId]/handler";
 import type { Circle, Member, PrivateMedia } from "@/models/models";
 import type { RepositoryCategory, RepositoryDocument } from "@/models/repository";
-import { prepareRepositoryPrivateMedia, repositoryPutTransport } from "./private-media";
+import { confirmRepositoryObjectRemoval, prepareRepositoryPrivateMedia, repositoryPutTransport } from "./private-media";
+import { createRepositoryPurge } from "./repository-purge";
 import { canAccessRepository, canReadRepositoryMedia } from "./repository-access";
 import { createRepositoryCatalog } from "./repository-catalog";
 import { REPOSITORY_MAX_FILE_BYTES } from "./repository-file-policy";
+import { officeExamples, officeExamplesList, officeTestEntries, officeTestZip } from "./repository-office-fixtures";
 import {
     createRepositoryQuotaStore,
     REPOSITORY_DEFAULT_STORAGE_BYTES,
@@ -57,7 +59,7 @@ before(async () => {
             "--wiredTigerCacheSizeGB",
             "0.25",
         ],
-        { stdio: "ignore", env: { PATH: "/usr/bin:/bin" } },
+        { stdio: "ignore", env: { PATH: "/usr/bin:/bin", NODE_ENV: "test" } },
     );
     exited = once(processHandle, "exit");
 
@@ -143,13 +145,7 @@ function fixture() {
         discard: async () => {},
         puts: 0,
     };
-    const uploads = createRepositoryUploads({
-        catalog,
-        quota,
-        documents,
-        media,
-        now,
-        objects: {
+    const objects: NonNullable<Parameters<typeof createRepositoryUploads>[0]["objects"]> = {
             ensureBucket: async () => hooks.ensure(),
             put: async (record, bytes, checksum) => {
                 hooks.puts++;
@@ -166,8 +162,10 @@ function fixture() {
                 await hooks.discard();
                 blobs.delete(record.objectKey);
             },
-        },
-    });
+    };
+    const uploads = createRepositoryUploads({ catalog, quota, documents, media, now, objects });
+    const findCircle = (circleId: ObjectId) => visibility.findCircle(circleId.toHexString());
+    const purge = createRepositoryPurge({ catalog, quota, documents, media, now, objects, findCircle });
 
     function download(viewer: string, mediaId: string) {
         const handler = createPrivateMediaGetHandler({
@@ -204,6 +202,8 @@ function fixture() {
         quotas,
         catalog,
         uploads,
+        purge,
+        findCircle,
         blobs,
         hooks,
         download,
@@ -275,6 +275,54 @@ integration("authorized bounded uploads cross-link private media and reject wron
     assert.equal(await response.text(), "café");
 });
 
+integration("rejected Office files create no storage calls, media, documents or quota ledger", async () => {
+    const f = fixture();
+    f.hooks.ensure = async () => assert.fail("Rejected uploads must not prepare storage.");
+    const generic = officeTestZip([{ path: "example.txt", content: "Synthetic note" }]);
+    const valid = officeTestZip(officeTestEntries("docx"));
+    for (const [name, content, type] of [
+        ["generic.docx", generic, officeExamples.docx.mime],
+        ["mismatch.xlsx", valid, officeExamples.xlsx.mime],
+        ["macro.docm", valid, "application/vnd.ms-word.document.macroEnabled.12"],
+        ["broken.docx", valid.subarray(0, valid.length - 1), officeExamples.docx.mime],
+    ] as const) {
+        await assert.rejects(
+            f.uploads.upload(admin, f.id, new File([new Uint8Array(content)], name, { type }), request()),
+            /Invalid or unsupported Repository file/,
+        );
+    }
+    assert.equal(f.hooks.puts, 0);
+    assert.equal(f.blobs.size, 0);
+    assert.equal(await f.documents.countDocuments(), 0);
+    assert.equal(await f.media.countDocuments(), 0);
+    assert.equal(await f.quotas.countDocuments(), 0);
+});
+
+integration("Office files use canonical MIME and download as private attachments", async () => {
+    const f = fixture();
+    let used = 0;
+    for (const format of officeExamplesList) {
+        const bytes = officeTestZip(officeTestEntries(format));
+        const file = new File([new Uint8Array(bytes)], "Synthetic." + format, { type: "application/octet-stream" });
+        const saved = await f.uploads.upload(moderator, f.id, file, request());
+        const row = await f.catalog.get(member, f.id, saved.id);
+        const mime = officeExamples[format].mime;
+        assert.equal(row.contentType, mime);
+        assert.match(row.downloadUrl, /^\/private-media\/[a-f0-9]{24}$/);
+        const mediaId = row.downloadUrl.split("/").at(-1)!;
+        assert.equal((await f.download(outsider, mediaId)).status, 404);
+        const response = await f.download(member, mediaId);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("Content-Type"), mime);
+        assert.equal(response.headers.get("Content-Disposition"), "attachment; filename*=UTF-8''Synthetic." + format);
+        assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+        assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+        used += file.size;
+    }
+    assert.equal((await f.uploads.usage(admin, f.id)).activeBytes, used);
+});
+
 integration("standalone Mongo atomically stops simultaneous uploads above the allowance", async () => {
     const f = fixture();
     await f.quota.initialize(f.id);
@@ -328,8 +376,10 @@ integration("an interruption after media metadata is saved resumes without a dup
     await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /unavailable/);
     const pending = (await f.quota.get(f.id))!.uploads[0];
     assert.equal(pending.phase, "publishing");
-    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments(), 0);
     assert.equal(await f.documents.countDocuments(), 0);
+    // Simulate media metadata saved before an interrupted publication.
+    await f.media.insertOne(pending.media);
     assert.equal((await f.download(member, pending.document.mediaId)).status, 404);
     assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 7);
     f.hooks.beforeStat = async () => {};
@@ -454,12 +504,19 @@ integration("category uniqueness and removal preserve documents and stay within 
     await assert.rejects(f.catalog.deleteCategory(member, f.id, category.id), /unavailable/);
     await f.catalog.edit(moderator, f.id, doc.id, { title: "Updated" });
     await f.catalog.renameCategory(moderator, f.id, category.id, "Renamed");
+    assert.deepEqual(await f.catalog.list(member, f.id, { categoryId: null }), { documents: [], hasMore: false });
+    assert.equal((await f.catalog.list(member, f.id, { categoryId: category.id })).documents[0].id, doc.id);
     await f.catalog.deleteCategory(moderator, f.id, category.id);
     await f.catalog.deleteCategory(moderator, f.id, category.id);
     assert.equal(await f.documents.countDocuments({ circleId: f.id }), 1);
     const row = await f.catalog.get(member, f.id, doc.id);
     assert.equal(row.title, "Updated");
     assert.equal(row.categoryId, null);
+    assert.equal((await f.catalog.list(member, f.id, { categoryId: null })).documents[0].id, doc.id);
+    await f.documents.updateOne({ _id: new ObjectId(doc.id) }, { $set: { categoryId: foreign.id } });
+    const uncategorised = await f.catalog.list(member, f.id, { categoryId: null });
+    assert.equal(uncategorised.documents[0].id, doc.id);
+    assert.equal(uncategorised.documents[0].categoryId, null);
     assert.equal((await f.catalog.listCategories(admin, f.foreignId, {})).categories[0].id, foreign.id);
 });
 
@@ -516,3 +573,198 @@ integration(
         assert.equal((await f.uploads.usage(admin, f.id)).recycledBytes, 7);
     },
 );
+
+test("object cleanup requires a matching unversioned object and confirmed absence", async () => {
+    const record = { bucket: "synthetic", objectKey: "fixture", size: 7 };
+    let removals = 0;
+    let present = true;
+    let removeSucceeds = false;
+    let versioned = true;
+    let size = 7;
+    const client: Parameters<typeof confirmRepositoryObjectRemoval>[1] = {
+        getBucketVersioning: async () => versioned ? { Status: "Suspended" } : {},
+        statObject: async () => {
+            if (!present) throw Object.assign(new Error("Missing fixture"), { code: "NoSuchKey" });
+            return { size, lastModified: new Date(), etag: "synthetic", metaData: {} };
+        },
+        removeObject: async () => {
+            removals++;
+            if (removeSucceeds) present = false;
+        },
+    };
+    await assert.rejects(confirmRepositoryObjectRemoval(record, client), /all object versions/);
+    versioned = false;
+    size = 8;
+    await assert.rejects(confirmRepositoryObjectRemoval(record, client), /size changed/);
+    assert.equal(removals, 0);
+    size = 7;
+    await assert.rejects(confirmRepositoryObjectRemoval(record, client), /unconfirmed/);
+    removeSucceeds = true;
+    await confirmRepositoryObjectRemoval(record, client);
+    await confirmRepositoryObjectRemoval(record, client);
+    assert.equal(removals, 2, "a retry of confirmed absence must be harmless");
+});
+
+integration("scheduled purge observes the retention deadline and works independently of user-facing circle status", async () => {
+    for (const moderationStatus of ["active", "paused", "suspended", "removed"] as const) {
+        const f = fixture();
+        const { id } = await f.uploads.upload(admin, f.id, sample(), request());
+        await f.catalog.recycle(admin, f.id, id);
+        f.circle.moderationStatus = moderationStatus;
+        f.circle.enabledModules = [];
+        f.visibility.enabled = false;
+        f.roles.clear();
+        f.time.value = new Date(f.time.value.getTime() + REPOSITORY_RETENTION_MS - 1);
+        assert.deepEqual(await f.purge.runBatch(), { examined: 0, deleted: 0, pending: 0 });
+        assert.equal(f.blobs.size, 1);
+        f.time.value = new Date(f.time.value.getTime() + 1);
+        assert.deepEqual(await f.purge.runBatch(), { examined: 1, deleted: 1, pending: 0 });
+        assert.equal(f.blobs.size, 0);
+        assert.equal(await f.media.countDocuments(), 0);
+        assert.equal((await f.quota.get(f.id))?.chargedBytes, 0);
+    }
+});
+
+integration("canonical administrators alone can purge and a durable claim defeats restore and concurrent retries", async () => {
+    const f = fixture();
+    f.circle.visibility = "secret";
+    const originalRequest = request();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), originalRequest);
+    const source = (await f.documents.findOne({ _id: new ObjectId(id) }))!;
+    await assert.rejects(f.purge.permanentlyDelete(admin, f.id, id), /unavailable/);
+    await f.catalog.recycle(admin, f.id, id);
+    for (const did of [moderator, member, outsider]) {
+        await assert.rejects(f.purge.permanentlyDelete(did, f.id, id), /unavailable/);
+    }
+    await assert.rejects(f.purge.permanentlyDelete(admin, f.foreignId, id), /unavailable/);
+    assert.equal((await f.download(member, source.mediaId)).status, 404);
+    let signalStarted!: () => void;
+    let signalConcurrent!: () => void;
+    let unblock!: () => void;
+    let discards = 0;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const concurrent = new Promise<void>((resolve) => { signalConcurrent = resolve; });
+    const unblocked = new Promise<void>((resolve) => { unblock = resolve; });
+    f.hooks.discard = async () => {
+        (++discards === 1 ? signalStarted : signalConcurrent)();
+        await unblocked;
+    };
+    const first = f.purge.permanentlyDelete(admin, f.id, id);
+    await Promise.race([started, first.then(() => assert.fail("Purge did not reach the object step."))]);
+    let second: Promise<unknown> | undefined;
+    try {
+        assert.equal((await f.catalog.listRecycled(admin, f.id, {})).documents[0].cleanupPending, true);
+        assert.equal((await f.download(member, source.mediaId)).status, 404);
+        await assert.rejects(f.catalog.restore(admin, f.id, id), /unavailable/);
+        second = f.purge.runBatch();
+        await Promise.race([concurrent, second.then(() => assert.fail("Second worker did not reach object cleanup."))]);
+    } finally {
+        unblock();
+        await Promise.all([first, second]);
+    }
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "deleted" });
+    await assert.rejects(f.uploads.upload(admin, f.id, sample(), originalRequest), /already in use/);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 0);
+    const tombstone = (await f.documents.findOne({ _id: source._id }))!;
+    assert.deepEqual(Object.keys(tombstone).sort(), ["_id", "circleId", "lifecycle"]);
+    assert.equal((await f.download(member, source.mediaId)).status, 404);
+});
+
+integration("purging rejects foreign object paths, shared object aliases and missing canonical circles", async () => {
+    const f = fixture();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), request());
+    const foreign = await f.uploads.upload(admin, f.foreignId, sample(), request());
+    await f.catalog.recycle(admin, f.id, id);
+    const documents = await f.documents.find({}).toArray();
+    const source = documents.find((doc) => doc._id.toHexString() === id)!;
+    const other = documents.find((doc) => doc._id.toHexString() === foreign.id)!;
+    const linked = (await f.media.findOne({ _id: new ObjectId(source.mediaId) }))!;
+    const foreignMedia = (await f.media.findOne({ _id: new ObjectId(other.mediaId) }))!;
+    await f.media.updateOne({ _id: linked._id }, { $set: { objectKey: foreignMedia.objectKey } });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
+    await f.media.updateOne({ _id: linked._id }, { $set: { objectKey: linked.objectKey } });
+    const alias = await f.media.insertOne({ ...linked, _id: new ObjectId() });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
+    await f.media.deleteOne({ _id: alias.insertedId });
+    const missingCircle = createRepositoryPurge({ ...f, findCircle: async () => null });
+    assert.deepEqual(await missingCircle.runBatch(), { examined: 1, deleted: 0, pending: 1 });
+    await f.quotas.updateOne({ _id: f.id }, { $set: { chargedBytes: 0 } });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
+    assert.equal(f.blobs.size, 2);
+    await f.quotas.updateOne({ _id: f.id }, { $set: { chargedBytes: 7 } });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "deleted" });
+    assert.ok(f.blobs.has(foreignMedia.objectKey));
+    assert.equal((await f.quota.get(f.foreignId))?.chargedBytes, 7);
+});
+
+integration("purge recovers object failures and database interruptions without releasing another document's quota", async () => {
+    const f = fixture();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), request());
+    const surviving = await f.uploads.upload(admin, f.id, sample(), request());
+    await f.catalog.recycle(admin, f.id, id);
+    f.hooks.discard = async () => { throw new Error("Synthetic object-store failure"); };
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
+    assert.equal(f.blobs.size, 2);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 14);
+    f.hooks.discard = async () => {};
+    const replace = f.documents.replaceOne.bind(f.documents);
+    f.documents.replaceOne = async () => { throw new Error("Interrupted after media cleanup"); };
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
+    assert.equal(f.blobs.size, 1);
+    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 14);
+    f.documents.replaceOne = replace;
+    const update = f.documents.updateOne.bind(f.documents);
+    f.documents.updateOne = async (...args) => {
+        if ("$unset" in args[1] && args[1].$unset?.quotaPendingBytes === "") {
+            throw new Error("Interrupted after atomic quota release");
+        }
+        return update(...args);
+    };
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    assert.equal((await f.catalog.listRecycled(admin, f.id, {})).pendingAccounting, true);
+    f.documents.updateOne = update;
+    assert.deepEqual(await f.purge.runBatch(), { examined: 1, deleted: 1, pending: 0 });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "deleted" });
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    assert.equal((await f.catalog.get(member, f.id, surviving.id)).size, 7);
+    await f.catalog.recycle(admin, f.id, surviving.id);
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, surviving.id), { status: "deleted" });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "deleted" });
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 0);
+});
+
+integration("scheduled upload recovery publishes only a positively matched object and leaves other writes charged", async () => {
+    const f = fixture();
+    f.hooks.afterPut = async () => { throw new Error("Acknowledgement lost"); };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /same request ID/);
+    f.hooks.beforePut = async () => { throw new Error("Outcome unavailable"); };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /same request ID/);
+    assert.equal((await f.uploads.runReconciliationBatch(f.findCircle)).circles, 0);
+    f.time.value = new Date(f.time.value.getTime() + REPOSITORY_HOLD_MS + 1);
+    assert.deepEqual(await f.uploads.runReconciliationBatch(f.findCircle), {
+        circles: 1, expired: 0, recovered: 1, pending: 1, errors: 0,
+    });
+    assert.equal(await f.documents.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 7);
+    assert.equal(f.hooks.puts, 2);
+});
+
+integration("reconciliation repairs a missing media link only with current uploader permission", async () => {
+    const f = fixture();
+    f.hooks.afterPut = async () => { throw new Error("Acknowledgement lost"); };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /same request ID/);
+    const attempt = (await f.quota.get(f.id))!.uploads[0];
+    await f.quota.transition(attempt, "writing", "publishing");
+    await f.documents.insertOne(attempt.document);
+    f.roles.delete(moderator);
+    assert.equal((await f.uploads.reconcile(admin, f.id)).remaining, 1);
+    assert.equal(await f.media.countDocuments(), 0);
+    assert.equal((await f.download(member, attempt.document.mediaId)).status, 404);
+    f.roles.set(moderator, "moderators");
+    assert.deepEqual(await f.uploads.reconcile(admin, f.id), { expired: 0, recovered: 1, remaining: 0 });
+    assert.equal((await f.download(member, attempt.document.mediaId)).status, 200);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+});

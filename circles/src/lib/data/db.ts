@@ -228,12 +228,27 @@ if (process.env.IS_BUILD !== "true") {
     PlatformSettingsCollection = db.collection<PlatformSettings>("platformSettings");
     PlatformAuditEvents = db.collection<PlatformAuditEvent>("platformAuditEvents");
     PrivateMediaCollection = db.collection<PrivateMedia>("privateMedia");
+    PrivateMediaCollection.createIndex({ bucket: 1, objectKey: 1 }).catch((error) => {
+        console.error("Failed to create Repository object ownership index:", error);
+    });
     RepositoryDocuments = db.collection<RepositoryDocument>("repositoryDocuments");
     RepositoryDocuments.createIndex({ circleId: 1, "lifecycle.state": 1, createdAt: -1, _id: -1 }).catch((error) => {
         console.error("Failed to create Repository document listing index:", error);
     });
+    RepositoryDocuments.createIndexes([
+        { key: { "lifecycle.state": 1, "lifecycle.recycledAt": 1 } },
+        { key: { mediaId: 1 }, partialFilterExpression: { mediaId: { $exists: true } } },
+        { key: { quotaPendingBytes: 1 }, partialFilterExpression: { quotaPendingBytes: { $exists: true } } },
+    ]).catch((error) => {
+        console.error("Failed to create Repository maintenance indexes:", error);
+    });
     RepositoryCategories = db.collection<RepositoryCategory>("repositoryCategories");
     RepositoryQuotas = db.collection<RepositoryQuota>("repositoryQuotas");
+    RepositoryQuotas.createIndex({ "uploads.expiresAt": 1 }, {
+        partialFilterExpression: { "uploads.expiresAt": { $exists: true } },
+    }).catch((error) => {
+        console.error("Failed to create Repository upload recovery index:", error);
+    });
     MembershipCredentialHandoffs = db.collection<MembershipCredentialHandoff>("membershipCredentialHandoffs");
     MembershipCredentialHandoffs.createIndex({ tokenHash: 1 }, { unique: true }).catch((error) => {
         console.error("Failed to create membership credential handoff token index:", error);

@@ -182,11 +182,34 @@ export const repositoryPrivateObjects = {
     },
     async discard(record: PrivateMedia) {
         assertRepositoryObject(record);
-        const versioning = await privateMediaMinioClient.getBucketVersioning(record.bucket);
-        if (versioning.Status) throw new Error("Repository cleanup requires verified removal of all object versions.");
-        await privateMediaMinioClient.removeObject(record.bucket, record.objectKey);
+        if (record.bucket !== requireRepositoryBucket()) throw new Error("Unexpected Repository bucket.");
+        await confirmRepositoryObjectRemoval(record, privateMediaMinioClient);
     },
 };
+
+export async function confirmRepositoryObjectRemoval(
+    record: Pick<PrivateMedia, "bucket" | "objectKey" | "size">,
+    client: Pick<MinioClient, "statObject" | "removeObject"> & {
+        getBucketVersioning: (bucket: string) => Promise<{ Status?: string }>;
+    },
+) {
+    const versioning = await client.getBucketVersioning(record.bucket);
+    if (versioning.Status) throw new Error("Repository cleanup requires verified removal of all object versions.");
+    const stat = async () => {
+        try {
+            return await client.statObject(record.bucket, record.objectKey);
+        } catch (error) {
+            if (error && typeof error === "object" && "code" in error &&
+                (error.code === "NotFound" || error.code === "NoSuchKey")) return null;
+            throw error;
+        }
+    };
+    const object = await stat();
+    if (!object) return;
+    if (object.size !== record.size) throw new Error("Repository object size changed.");
+    await client.removeObject(record.bucket, record.objectKey);
+    if (await stat()) throw new Error("Repository object removal is unconfirmed.");
+}
 
 export type PrivateMediaOwner =
     | { ownerType: "circle"; circleId: string }

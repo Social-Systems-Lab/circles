@@ -7,9 +7,11 @@ import {
     prepareRepositoryPrivateMedia,
     repositoryPrivateObjects,
     isValidPrivateMediaRecordStorage,
+    requireRepositoryBucket,
 } from "./private-media";
 import { repositoryMediaMatchesDocument } from "./repository-access";
 import { REPOSITORY_MAX_FILE_BYTES, validateRepositoryFile } from "./repository-file-policy";
+import { getRepositoryDefaultTitle } from "./repository-file-types";
 import { createRepositoryCatalog, RepositoryError, repositoryDescription, repositoryTitle } from "./repository-catalog";
 import {
     createRepositoryQuotaStore,
@@ -81,15 +83,34 @@ export function createRepositoryUploads({
         );
     }
 
+    function verifyAttempt(upload: RepositoryUpload, circleId: string) {
+        if (
+            !repositoryDocumentSchema.safeParse(upload.document).success ||
+            upload.document.circleId !== circleId || upload.document.lifecycle.state !== "active" ||
+            !repositoryIdSchema.safeParse(upload.attemptId).success || !/^[0-9a-f]{64}$/.test(upload.checksum) ||
+            !repositoryMediaMatchesDocument(upload.media, upload.document) ||
+            !isValidPrivateMediaRecordStorage(upload.media) || upload.media.bucket !== requireRepositoryBucket()
+        ) throw unavailableUpload();
+    }
+
     async function discard(upload: RepositoryUpload) {
-        // Only acknowledged PUTs can reach discarding, and publishing and discarding are mutually exclusive.
+        // Only acknowledged PUTs can reach discarding. Refuse cleanup of any linked or aliased object.
+        if (await documents.findOne({ $or: [{ _id: upload.document._id }, { mediaId: upload.document.mediaId }] }) ||
+            await media.findOne({ $or: [{ _id: upload.media._id },
+                { bucket: upload.media.bucket, objectKey: upload.media.objectKey }] })) throw unavailableUpload();
         await objects.discard(upload.media);
-        await quota.releaseDiscarded(upload);
+        if (!(await quota.releaseDiscarded(upload))) throw unavailableUpload();
     }
 
     async function publish(upload: RepositoryUpload) {
         const document = upload.document;
         if (!(await objects.matches(upload.media, upload.checksum))) throw unavailableUpload();
+        await catalog.guard(document.uploadedByDid, document.circleId, { action: "upload" });
+        const current = await documents.findOne({ _id: document._id });
+        if (current && (
+            current.circleId !== document.circleId || current.mediaId !== document.mediaId ||
+            current.uploadFingerprint !== document.uploadFingerprint || current.lifecycle.state !== "active"
+        )) throw unavailableUpload();
 
         try {
             await media.insertOne(upload.media);
@@ -119,13 +140,13 @@ export function createRepositoryUploads({
         return { id: document._id.toHexString() };
     }
 
-    async function finish(upload: RepositoryUpload) {
+    async function finish(upload: RepositoryUpload, allowDiscard = true) {
         const { uploadedByDid, circleId } = upload.document;
         try {
             await catalog.guard(uploadedByDid, circleId, { action: "upload" });
         } catch (error) {
             if (
-                error instanceof RepositoryError &&
+                allowDiscard && error instanceof RepositoryError &&
                 upload.phase === "stored" &&
                 (await quota.transition(upload, "stored", "discarding"))
             ) {
@@ -165,6 +186,51 @@ export function createRepositoryUploads({
         return { id: id.toHexString() };
     }
 
+    async function recover(circleId: string, after?: string, automatic = false) {
+        const date = now();
+        const limit = automatic ? 10 : 25;
+        const expired = await quota.expireHolds(circleId, date, automatic ? limit : undefined);
+        const ledger = await quota.get(circleId);
+        const pending = (ledger?.uploads ?? [])
+            .filter((upload) => upload.phase !== "held" && (!automatic || upload.expiresAt <= date) &&
+                (!after || upload.attemptId > after))
+            .sort((a, b) => a.attemptId.localeCompare(b.attemptId));
+        const candidates = pending.slice(0, limit);
+        let recovered = 0;
+        for (const upload of candidates) {
+            try {
+                verifyAttempt(upload, circleId);
+                if (upload.phase === "discarding") {
+                    await discard(upload);
+                } else if (upload.phase === "publishing") {
+                    const committed = await documents.findOne({
+                        _id: upload.document._id,
+                        circleId,
+                        mediaId: upload.document.mediaId,
+                        uploadFingerprint: upload.document.uploadFingerprint,
+                    });
+                    if (committed && (await storedMediaMatches(upload, committed))) {
+                        if (!(await objects.matches(upload.media, upload.checksum))) continue;
+                        await quota.complete(upload);
+                    } else {
+                        await finish(upload, false);
+                    }
+                } else {
+                    await finish(upload, false);
+                }
+                recovered += 1;
+            } catch {
+                // Unresolved attempts keep their charge. Continue to the next attempt.
+            }
+        }
+        return {
+            expired,
+            recovered,
+            remaining: (await quota.get(circleId))?.uploads.length ?? 0,
+            ...(pending.length > candidates.length && { nextCursor: candidates.at(-1)?.attemptId }),
+        };
+    }
+
     return {
         async upload(viewer: string | undefined, circleId: string, file: File, value: unknown) {
             const actor = await catalog.guard(viewer, circleId, { action: "upload" });
@@ -178,13 +244,7 @@ export function createRepositoryUploads({
             const checksum = hash(bytes);
             const requestId = input.data.requestId.toLowerCase();
             const id = new ObjectId(hash(JSON.stringify([circleId, actor, requestId])).slice(0, 24));
-            const title =
-                input.data.title ??
-                (file.name
-                    .replace(/\.[^.]+$/, "")
-                    .trim()
-                    .slice(0, 200) ||
-                    file.name.slice(0, 200));
+            const title = input.data.title ?? getRepositoryDefaultTitle(file.name);
             const fingerprint = hash(
                 JSON.stringify([
                     checksum,
@@ -251,7 +311,14 @@ export function createRepositoryUploads({
                 }
             }
 
-            if (upload.phase !== "held") return finish(upload);
+            verifyAttempt(upload, circleId);
+            if (upload.phase !== "held") {
+                if (upload.phase === "discarding") {
+                    await discard(upload);
+                    throw new RepositoryError("The interrupted upload was cleaned up. Remove it and select the file again.");
+                }
+                return finish(upload);
+            }
             try {
                 // A concurrent request may have completed just before this hold was inserted.
                 const committed = await existingDocument(circleId, id, actor, fingerprint);
@@ -302,41 +369,31 @@ export function createRepositoryUploads({
             if (after !== undefined && !repositoryIdSchema.safeParse(after).success) {
                 throw new RepositoryError("Invalid Repository input.");
             }
-            const expired = await quota.expireHolds(circleId, now());
-            const ledger = await quota.get(circleId);
-            const pending = (ledger?.uploads ?? [])
-                .filter((upload) => upload.phase !== "held" && (!after || upload.attemptId > after))
-                .sort((a, b) => a.attemptId.localeCompare(b.attemptId));
-            const candidates = pending.slice(0, 25);
-            let recovered = 0;
-            for (const upload of candidates) {
+            return recover(circleId, after);
+        },
+        async runReconciliationBatch(findCircle: (id: ObjectId) => Promise<{ _id?: unknown } | null>) {
+            const date = now();
+            const nextAt = new Date(date.getTime() + 10 * 60_000);
+            const totals = { circles: 0, expired: 0, recovered: 0, pending: 0, errors: 0 };
+            for (let i = 0; i < 3; i++) {
+                const ledger = await quota.claimUploadCheck(date, nextAt);
+                if (!ledger) break;
+                totals.circles += 1;
                 try {
-                    if (upload.phase === "discarding") {
-                        await discard(upload);
-                    } else if (upload.phase === "publishing") {
-                        const committed = await documents.findOne({
-                            _id: upload.document._id,
-                            circleId,
-                            mediaId: upload.document.mediaId,
-                            uploadFingerprint: upload.document.uploadFingerprint,
-                        });
-                        if (committed && (await storedMediaMatches(upload, committed))) await quota.complete(upload);
-                        else await finish(upload);
-                    } else {
-                        await finish(upload);
+                    if ((await findCircle(new ObjectId(ledger._id)))?._id?.toString() !== ledger._id) {
+                        totals.pending += ledger.uploads.length;
+                        continue;
                     }
-                    recovered += 1;
+                    const result = await recover(ledger._id, ledger.reconciliation?.cursor, true);
+                    totals.expired += result.expired;
+                    totals.recovered += result.recovered;
+                    totals.pending += result.remaining;
+                    await quota.saveUploadCursor(ledger._id, nextAt, result.nextCursor);
                 } catch {
-                    // Unresolved attempts keep their charge. One failure must not prevent recovery of the next.
+                    totals.errors += 1;
                 }
             }
-            const remaining = (await quota.get(circleId))?.uploads.length ?? 0;
-            return {
-                expired,
-                recovered,
-                remaining,
-                ...(pending.length > candidates.length && { nextCursor: candidates.at(-1)?.attemptId }),
-            };
+            return totals;
         },
     };
 }

@@ -1,9 +1,8 @@
-import type { Collection, Filter } from "mongodb";
+import { ObjectId, type Collection, type Filter } from "mongodb";
 import type { PrivateMedia } from "@/models/models";
 import type { RepositoryDocument } from "@/models/repository";
 
 export const REPOSITORY_DEFAULT_STORAGE_BYTES = 100 * 1024 * 1024;
-export const REPOSITORY_MAX_BATCH_FILES = 5;
 export const REPOSITORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const REPOSITORY_HOLD_MS = 15 * 60 * 1000;
 
@@ -21,11 +20,20 @@ export type RepositoryUpload = {
     media: PrivateMedia;
 };
 
+export type RepositoryPurgeReceipt = {
+    token: string;
+    documentId: string;
+    claimId: string;
+    released: boolean;
+};
+
 export type RepositoryQuota = {
     _id: string;
     allowanceBytes?: number;
     chargedBytes: number;
     uploads: RepositoryUpload[];
+    purgeReceipt?: RepositoryPurgeReceipt;
+    reconciliation?: { nextAt: Date; cursor?: string };
 };
 
 export function isDuplicateRepositoryKey(error: unknown): boolean {
@@ -55,7 +63,10 @@ export function repositoryStorageUsage(
 export function createRepositoryQuotaStore(quotas: Collection<RepositoryQuota>) {
     const match = (upload: RepositoryUpload, phase: UploadPhase, expires?: { $lte: Date } | { $gt: Date }) => ({
         _id: upload.document.circleId,
-        uploads: { $elemMatch: { attemptId: upload.attemptId, phase, ...(expires && { expiresAt: expires }) } },
+        uploads: { $elemMatch: {
+            attemptId: upload.attemptId, "document._id": upload.document._id, phase,
+            ...(expires && { expiresAt: expires }),
+        } },
     });
 
     async function get(circleId: string) {
@@ -63,6 +74,7 @@ export function createRepositoryQuotaStore(quotas: Collection<RepositoryQuota>) 
     }
 
     async function end(upload: RepositoryUpload, phase: UploadPhase, release: boolean, expires?: { $lte: Date }) {
+        if (release && (!Number.isSafeInteger(upload.document.size) || upload.document.size <= 0)) return false;
         const filter = {
             ...match(upload, phase, expires),
             ...(release && { chargedBytes: { $gte: upload.document.size } }),
@@ -122,7 +134,38 @@ export function createRepositoryQuotaStore(quotas: Collection<RepositoryQuota>) 
         releaseHold: (upload: RepositoryUpload) => end(upload, "held", true),
         complete: (upload: RepositoryUpload) => end(upload, "publishing", false),
         releaseDiscarded: (upload: RepositoryUpload) => end(upload, "discarding", true),
-        async expireHolds(circleId: string, now: Date) {
+        async installPurgeReceipt(circleId: string, receipt: RepositoryPurgeReceipt, previous?: RepositoryPurgeReceipt) {
+            const filter = previous ? { "purgeReceipt.token": previous.token } : { purgeReceipt: { $exists: false } };
+            return (await quotas.updateOne({ _id: circleId, ...filter }, { $set: { purgeReceipt: receipt } })).modifiedCount === 1;
+        },
+        async releasePurged(circleId: string, receipt: RepositoryPurgeReceipt, size: number) {
+            const result = await quotas.updateOne({
+                _id: circleId,
+                "purgeReceipt.token": receipt.token,
+                "purgeReceipt.released": false,
+                chargedBytes: { $gte: size, $lte: Number.MAX_SAFE_INTEGER },
+                "uploads.document._id": { $ne: new ObjectId(receipt.documentId) },
+            }, {
+                $inc: { chargedBytes: -size },
+                $set: { "purgeReceipt.released": true },
+            });
+            return result.modifiedCount === 1;
+        },
+        async claimUploadCheck(now: Date, nextAt: Date) {
+            return quotas.findOneAndUpdate({
+                _id: { $regex: /^[0-9a-f]{24}$/ },
+                "uploads.expiresAt": { $lte: now },
+                $or: [{ "reconciliation.nextAt": { $exists: false } }, { "reconciliation.nextAt": { $lte: now } }],
+            }, { $set: { "reconciliation.nextAt": nextAt } }, {
+                sort: { "reconciliation.nextAt": 1, _id: 1 },
+                returnDocument: "before",
+            });
+        },
+        async saveUploadCursor(circleId: string, nextAt: Date, cursor?: string) {
+            await quotas.updateOne({ _id: circleId, "reconciliation.nextAt": nextAt },
+                cursor ? { $set: { "reconciliation.cursor": cursor } } : { $unset: { "reconciliation.cursor": "" } });
+        },
+        async expireHolds(circleId: string, now: Date, limit = MAX_PENDING_UPLOADS) {
             const quota = await get(circleId);
             let expired = 0;
             for (const upload of quota?.uploads ?? []) {
@@ -133,6 +176,7 @@ export function createRepositoryQuotaStore(quotas: Collection<RepositoryQuota>) 
                     (await end(upload, "held", true, { $lte: now }))
                 ) {
                     expired += 1;
+                    if (expired >= limit) break;
                 }
             }
             return expired;

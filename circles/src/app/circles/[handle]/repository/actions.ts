@@ -1,9 +1,10 @@
 "use server";
 
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
-import { PrivateMediaCollection, RepositoryCategories, RepositoryDocuments, RepositoryQuotas } from "@/lib/data/db";
+import { Circles, PrivateMediaCollection, RepositoryCategories, RepositoryDocuments, RepositoryQuotas } from "@/lib/data/db";
 import { createRepositoryCatalog, RepositoryError, parseRepositoryId } from "@/lib/data/repository-catalog";
 import { createRepositoryQuotaStore } from "@/lib/data/repository-quota";
+import { createRepositoryPurge } from "@/lib/data/repository-purge";
 import { createRepositoryUploads, readRepositoryUploadForm } from "@/lib/data/repository-upload";
 
 const catalog = createRepositoryCatalog({
@@ -11,9 +12,17 @@ const catalog = createRepositoryCatalog({
     categories: RepositoryCategories,
     media: PrivateMediaCollection,
 });
+const quota = createRepositoryQuotaStore(RepositoryQuotas);
+const purge = createRepositoryPurge({
+    catalog,
+    quota,
+    documents: RepositoryDocuments,
+    media: PrivateMediaCollection,
+    findCircle: (_id) => Circles.findOne({ _id }, { projection: { _id: 1 } }),
+});
 const uploads = createRepositoryUploads({
     catalog,
-    quota: createRepositoryQuotaStore(RepositoryQuotas),
+    quota,
     documents: RepositoryDocuments,
     media: PrivateMediaCollection,
 });
@@ -82,6 +91,10 @@ export async function recycleRepositoryDocument(circleId: string, documentId: st
 
 export async function restoreRepositoryDocument(circleId: string, documentId: string) {
     return run(circleId, (did, id) => catalog.restore(did, id, documentId));
+}
+
+export async function permanentlyDeleteRepositoryDocument(circleId: string, documentId: string) {
+    return run(circleId, (did, id) => purge.permanentlyDelete(did, id, documentId));
 }
 
 export async function listRecycledRepositoryDocuments(circleId: string, options: unknown = {}) {

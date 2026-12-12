@@ -40,8 +40,10 @@ type RepositoryAccessDependencies = {
     isBackendEnabled?: () => boolean;
 };
 
+export const isRepositoryBackendEnabled = () => process.env.REPOSITORY_BACKEND_ENABLED === "true";
+
 const canonicalAccessDependencies: RepositoryAccessDependencies = {
-    isBackendEnabled: () => process.env.REPOSITORY_BACKEND_ENABLED === "true",
+    isBackendEnabled: isRepositoryBackendEnabled,
     findCircle: async (circleId) => {
         const { Circles } = await import("./db");
         return Circles.findOne({ _id: new ObjectId(circleId) });
@@ -57,18 +59,14 @@ const canonicalAccessDependencies: RepositoryAccessDependencies = {
     },
 };
 
-// Callers supply the authenticated DID and persisted targets. Use this policy for both catalog and byte access.
-export async function canAccessRepository(
+export async function getRepositoryAccess(
     viewerDid: string | undefined,
     circleId: string,
-    operation: RepositoryOperation,
     dependencies = canonicalAccessDependencies,
-): Promise<boolean> {
+) {
     if (!viewerDid || dependencies.isBackendEnabled?.() === false || !repositoryIdSchema.safeParse(circleId).success) {
-        return false;
+        return null;
     }
-    if ("document" in operation && operation.document?.circleId !== circleId) return false;
-    if ("category" in operation && operation.category?.circleId !== circleId) return false;
 
     const circle = await dependencies.findCircle(circleId);
     if (
@@ -77,11 +75,11 @@ export async function canAccessRepository(
         !Array.isArray(circle.enabledModules) ||
         !circle.enabledModules.includes("repository")
     ) {
-        return false;
+        return null;
     }
-    if (circle.circleType !== undefined && !circleTypeSchema.safeParse(circle.circleType).success) return false;
-    if (circle.visibility !== undefined && !circleVisibilitySchema.safeParse(circle.visibility).success) return false;
-    if (circle.circleType === "user" && circle.visibility === "secret") return false;
+    if (circle.circleType !== undefined && !circleTypeSchema.safeParse(circle.circleType).success) return null;
+    if (circle.visibility !== undefined && !circleVisibilitySchema.safeParse(circle.visibility).success) return null;
+    if (circle.circleType === "user" && circle.visibility === "secret") return null;
 
     // Repository lifecycle applies to all circles, including personal profiles.
     const lifecycle = { moderationStatus: circle.moderationStatus };
@@ -89,19 +87,15 @@ export async function canAccessRepository(
         lifecycle.moderationStatus !== undefined &&
         !circleModerationStatusSchema.safeParse(lifecycle.moderationStatus).success
     ) {
-        return false;
+        return null;
     }
-    if (!canReadCircleByLifecycle(lifecycle)) return false;
-    const readOnly = ["list", "read", "storage-usage", "list-recycled"].includes(operation.action);
-    if (!readOnly && !canWriteCircleByLifecycle(lifecycle)) {
-        return false;
-    }
+    if (!canReadCircleByLifecycle(lifecycle)) return null;
 
     const member = await dependencies.findMember(viewerDid, circleId);
     const isMember = member?.userDid === viewerDid && member.circleId === circleId;
     const profileOwner = circle.circleType === "user" && circle.did === viewerDid;
     if ((!isMember && !profileOwner) || !evaluateCircleVisibilityAccess({ circle, viewerDid, isMember }).canRead) {
-        return false;
+        return null;
     }
     if (
         !isCirclePublished(circle) &&
@@ -109,35 +103,55 @@ export async function canAccessRepository(
         circle.createdBy !== viewerDid &&
         !(await dependencies.canEditAbout?.(viewerDid, circleId))
     ) {
-        return false;
+        return null;
     }
 
-    const documentState = "document" in operation ? operation.document.lifecycle?.state : undefined;
     const groups = isMember && Array.isArray(member.userGroups) ? member.userGroups : [];
-    const administrator = profileOwner || groups.includes("admins");
-    const canManage = administrator || groups.includes("moderators");
+    const canReview = profileOwner || groups.includes("admins");
+    const writable = canWriteCircleByLifecycle(lifecycle);
+    return {
+        canReview,
+        canManage: writable && (canReview || groups.includes("moderators")),
+        canRecycle: writable && canReview,
+    };
+}
+
+// Callers supply the authenticated DID and persisted targets. The page and byte routes use the same policy.
+export async function canAccessRepository(
+    viewerDid: string | undefined,
+    circleId: string,
+    operation: RepositoryOperation,
+    dependencies = canonicalAccessDependencies,
+): Promise<boolean> {
+    if ("document" in operation && operation.document?.circleId !== circleId) return false;
+    if ("category" in operation && operation.category?.circleId !== circleId) return false;
+    const access = await getRepositoryAccess(viewerDid, circleId, dependencies);
+    if (!access) return false;
+
+    const documentState = "document" in operation ? operation.document.lifecycle?.state : undefined;
     switch (operation.action) {
         case "list":
             return true;
         case "storage-usage":
         case "list-recycled":
+            return access.canReview;
         case "manage-recycle-bin":
         case "reconcile-uploads":
-            return administrator;
+            return access.canRecycle;
         case "read":
             return documentState === "active";
         case "edit":
-            return canManage && documentState === "active";
+            return access.canManage && documentState === "active";
         case "upload":
         case "create-category":
         case "manage-catalog":
         case "edit-category":
         case "delete-category":
-            return canManage;
+            return access.canManage;
         case "recycle":
-            return administrator && documentState === "active";
+            return access.canRecycle && documentState === "active";
         case "restore":
-            return administrator && documentState === "recycled";
+            return access.canRecycle && documentState === "recycled";
     }
 }
 

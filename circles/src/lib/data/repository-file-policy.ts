@@ -1,33 +1,6 @@
-export const REPOSITORY_MAX_FILE_BYTES = 25 * 1024 * 1024;
+import { getRepositoryFilenameType, REPOSITORY_MAX_FILE_BYTES, repositoryOfficeTypes } from "./repository-file-types";
 
-const fileTypes = {
-    pdf: "application/pdf",
-    txt: "text/plain",
-    csv: "text/csv",
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    png: "image/png",
-    webp: "image/webp",
-    gif: "image/gif",
-} as const;
-
-export const repositoryContentTypes = [
-    "application/pdf",
-    "text/plain",
-    "text/csv",
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "image/gif",
-] as const satisfies readonly (typeof fileTypes)[keyof typeof fileTypes][];
-
-export function getRepositoryFilenameType(name: string) {
-    if (name.length > 255 || name.trim() !== name || /[/\\\p{Cc}\p{Cs}]/u.test(name)) return undefined;
-    const extension = /\.([a-z]+)$/i.exec(name)?.[1].toLowerCase();
-    return extension && Object.hasOwn(fileTypes, extension)
-        ? fileTypes[extension as keyof typeof fileTypes]
-        : undefined;
-}
+export { getRepositoryFilenameType, REPOSITORY_MAX_FILE_BYTES, repositoryContentTypes } from "./repository-file-types";
 
 const startsWith = (bytes: Buffer, prefix: Buffer): boolean => bytes.subarray(0, prefix.length).equals(prefix);
 
@@ -166,6 +139,13 @@ export async function validateRepositoryFile(originalFilename: string, bytes: Bu
         case "text/csv":
             valid = isText(bytes, contentType === "text/csv");
             break;
+        case repositoryOfficeTypes.docx:
+        case repositoryOfficeTypes.xlsx:
+        case repositoryOfficeTypes.pptx: {
+            const { isRepositoryOfficePackage } = await import("./repository-office");
+            valid = await isRepositoryOfficePackage(bytes, contentType);
+            break;
+        }
         default:
             valid = await isRasterImage(bytes, contentType.slice(6) as keyof typeof imageSignatures);
     }

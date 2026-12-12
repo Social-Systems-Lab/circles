@@ -4,7 +4,7 @@ import {
     getRepositoryFilenameType,
     REPOSITORY_MAX_FILE_BYTES,
     repositoryContentTypes,
-} from "@/lib/data/repository-file-policy";
+} from "@/lib/data/repository-file-types";
 import { didSchema } from "./models";
 
 export const repositoryIdSchema = z.string().regex(/^[0-9a-f]{24}$/);
@@ -46,6 +46,8 @@ export const repositoryDocumentSchema = z
                 purgeAfter: z.date(),
                 claimedAt: z.date(),
                 claimId: repositoryIdSchema,
+                object: z.object({ bucket: z.string(), objectKey: z.string() }).optional(),
+                objectRemovedAt: z.date().optional(),
             }),
         ]),
     })

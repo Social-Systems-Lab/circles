@@ -32,7 +32,7 @@ const pages = z.strictObject(pageFields);
 const listInput = z.strictObject({
     ...pageFields,
     search: z.string().trim().max(100).optional(),
-    categoryId: repositoryIdSchema.optional(),
+    categoryId: repositoryIdSchema.nullable().optional(),
     sort: z.enum(["newest", "oldest", "title"]).default("newest"),
 });
 const metadataInput = z
@@ -258,9 +258,32 @@ export function createRepositoryCatalog({
                     : input.sort === "oldest"
                       ? { createdAt: 1, _id: 1 }
                       : { createdAt: -1, _id: -1 };
+            // Treat references to removed or foreign categories the same as an unset category before paginating.
+            const uncategorised: Document[] =
+                input.categoryId === null
+                    ? [
+                          {
+                              $set: {
+                                  categoryObjectId: { $convert: { input: "$categoryId", to: "objectId", onError: null } },
+                              },
+                          },
+                          {
+                              $lookup: {
+                                  from: categories.collectionName,
+                                  localField: "categoryObjectId",
+                                  foreignField: "_id",
+                                  pipeline: [{ $match: activeCategory(circleId) }, { $project: { _id: 1 } }],
+                                  as: "activeCategory",
+                              },
+                          },
+                          { $match: { "activeCategory.0": { $exists: false } } },
+                          { $unset: ["categoryObjectId", "activeCategory"] },
+                      ]
+                    : [];
             const rows = await documents
                 .aggregate<RepositoryDocument>([
                     { $match: filter },
+                    ...uncategorised,
                     { $sort: sort },
                     ...linkedMedia(circleId),
                     { $skip: input.offset },
@@ -421,7 +444,7 @@ export function createRepositoryCatalog({
             await guard(viewer, circleId, { action: "list-recycled" });
             const { offset, limit } = parseInput(pages, options);
             const rows = await documents
-                .find({ circleId, "lifecycle.state": "recycled" })
+                .find({ circleId, "lifecycle.state": { $in: ["recycled", "purging"] } })
                 .sort({ "lifecycle.recycledAt": -1, _id: -1 })
                 .skip(offset)
                 .limit(limit + 1)
@@ -429,7 +452,7 @@ export function createRepositoryCatalog({
             const page = rows.slice(0, limit);
             const items = await metadata(circleId, page);
             const recycled = page.flatMap(({ lifecycle }, index) =>
-                lifecycle.state === "recycled"
+                lifecycle.state === "recycled" || lifecycle.state === "purging"
                     ? [
                           {
                               ...items[index],
@@ -438,11 +461,15 @@ export function createRepositoryCatalog({
                                   lifecycle.purgeAfter ??
                                   new Date(lifecycle.recycledAt.getTime() + REPOSITORY_RETENTION_MS),
                               recycledByDid: lifecycle.recycledByDid,
+                              cleanupPending: lifecycle.state === "purging",
                           },
                       ]
                     : [],
             );
-            return { documents: recycled, hasMore: rows.length > limit };
+            const pendingAccounting = await documents.findOne({
+                circleId, "lifecycle.state": "purged", quotaPendingBytes: { $exists: true },
+            }, { projection: { _id: 1 } });
+            return { documents: recycled, hasMore: rows.length > limit, pendingAccounting: Boolean(pendingAccounting) };
         },
     };
 }

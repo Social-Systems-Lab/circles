@@ -20,7 +20,7 @@ import {
 } from "./constants";
 import { saveCircleOwnedFile } from "./circle-media-storage";
 import { deleteCirclePrivateFileWithDependencies, savePrivateFileWithDependencies } from "./private-media";
-import { canAccessRepository, canReadRepositoryMedia } from "./repository-access";
+import { canAccessRepository, canReadRepositoryMedia, getRepositoryAccess } from "./repository-access";
 
 const id = new ObjectId();
 const circleId = id.toHexString();
@@ -85,6 +85,30 @@ test("Repository registration stays hidden and opt-in", () => {
     for (const defaults of [defaultUserModules, defaultCircleModules, defaultProjectModules]) {
         assert.ok(!defaults.includes("repository"));
     }
+});
+
+test("the UI capabilities come from the same gated circle policy as Repository actions", async () => {
+    const disabled = {
+        ...access(circle, member),
+        findCircle: async () => { throw new Error("the disabled gate must skip queries"); },
+        isBackendEnabled: () => false,
+    };
+    assert.equal(await getRepositoryAccess(viewer, circleId, disabled), null);
+    assert.equal(await getRepositoryAccess(viewer, circleId, access({ ...circle, enabledModules: [] }, member)), null);
+    assert.equal(await getRepositoryAccess(viewer, circleId, access({ ...circle, visibility: "secret" }, null)), null);
+    for (const [role, canReview, canManage, canRecycle] of [
+        ["members", false, false, false],
+        ["moderators", false, true, false],
+        ["admins", true, true, true],
+    ] as const) {
+        assert.deepEqual(
+            await getRepositoryAccess(viewer, circleId, access(circle, { ...member, userGroups: [role] })),
+            { canReview, canManage, canRecycle },
+        );
+    }
+    assert.deepEqual(await getRepositoryAccess(viewer, circleId, access({
+        ...circle, circleType: "user", did: viewer, moderationStatus: "paused",
+    }, null)), { canReview: true, canManage: false, canRecycle: false });
 });
 
 test("document and flat category schemas enforce identifiers and lifecycle fields", () => {
