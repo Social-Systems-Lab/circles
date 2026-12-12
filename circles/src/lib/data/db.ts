@@ -37,6 +37,8 @@ import {
     PlatformAuditEvent,
     PrivateMedia,
 } from "@/models/models";
+import type { RepositoryCategory, RepositoryDocument } from "@/models/repository";
+import type { RepositoryQuota } from "./repository-quota";
 import { AggregateRank } from "./ranking";
 import {
     ChatConversation,
@@ -138,6 +140,9 @@ let UserRelationships: Collection<any>;
 let HumanityVerifications: Collection<HumanityVerification>;
 let PlatformAuditEvents: Collection<PlatformAuditEvent>;
 let PrivateMediaCollection: Collection<PrivateMedia>;
+let RepositoryDocuments: Collection<RepositoryDocument>;
+let RepositoryCategories: Collection<RepositoryCategory>;
+let RepositoryQuotas: Collection<RepositoryQuota>;
 let MembershipCredentialHandoffs: Collection<MembershipCredentialHandoff>;
 let MembershipCredentialStatuses: Collection<MembershipCredentialStatus>;
 let PushSubscriptions: Collection<PushSubscriptionDoc>;
@@ -223,6 +228,12 @@ if (process.env.IS_BUILD !== "true") {
     PlatformSettingsCollection = db.collection<PlatformSettings>("platformSettings");
     PlatformAuditEvents = db.collection<PlatformAuditEvent>("platformAuditEvents");
     PrivateMediaCollection = db.collection<PrivateMedia>("privateMedia");
+    RepositoryDocuments = db.collection<RepositoryDocument>("repositoryDocuments");
+    RepositoryDocuments.createIndex({ circleId: 1, "lifecycle.state": 1, createdAt: -1, _id: -1 }).catch((error) => {
+        console.error("Failed to create Repository document listing index:", error);
+    });
+    RepositoryCategories = db.collection<RepositoryCategory>("repositoryCategories");
+    RepositoryQuotas = db.collection<RepositoryQuota>("repositoryQuotas");
     MembershipCredentialHandoffs = db.collection<MembershipCredentialHandoff>("membershipCredentialHandoffs");
     MembershipCredentialHandoffs.createIndex({ tokenHash: 1 }, { unique: true }).catch((error) => {
         console.error("Failed to create membership credential handoff token index:", error);
@@ -423,6 +434,9 @@ export {
     PlatformSettingsCollection,
     PlatformAuditEvents,
     PrivateMediaCollection,
+    RepositoryDocuments,
+    RepositoryCategories,
+    RepositoryQuotas,
     MembershipCredentialHandoffs,
     MembershipCredentialStatuses,
     PushSubscriptions,

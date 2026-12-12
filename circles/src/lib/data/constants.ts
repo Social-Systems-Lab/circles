@@ -806,6 +806,11 @@ export const modules: ModuleInfo[] = [
             "Track and resolve issues within the circle. Users can submit problems, assign tasks, and monitor progress through stages like Review, Open, In Progress, and Resolved.",
     },
     {
+        name: "Repository",
+        handle: "repository",
+        description: "Store and share files with eligible circle members.",
+    },
+    {
         name: "Settings",
         handle: "settings",
         description:
@@ -814,8 +819,8 @@ export const modules: ModuleInfo[] = [
     },
 ];
 
-// TODO: Re-enable the projects module in public UI once the page is ready.
-export const hiddenPublicModuleHandles: readonly string[] = ["projects"];
+// Keep modules out of navigation and page settings until their pages are ready.
+export const hiddenPublicModuleHandles: readonly string[] = ["projects", "repository"];
 
 export const defaultUserModules = ["home", "feed", "followers", "communities", "settings"];
 export const defaultCircleModules = ["home", "feed", "followers", "discussions", "settings"];

@@ -1,10 +1,14 @@
 import { randomUUID } from "crypto";
+import { request as httpRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import path from "path";
 import { Client as MinioClient } from "minio";
 import { ObjectId } from "mongodb";
 import type { Circle, PrivateMedia } from "@/models/models";
 import { Circles, Members, PrivateMediaCollection } from "@/lib/data/db";
 import { canReadCircle } from "@/lib/data/circle-visibility-policy";
+import { REPOSITORY_MEDIA_RESOURCE, repositoryIdSchema, type RepositoryDocument } from "@/models/repository";
+import { canReadRepositoryMedia } from "./repository-access";
+import { REPOSITORY_MAX_FILE_BYTES, validateRepositoryFile } from "./repository-file-policy";
 
 export const PRIVATE_MEDIA_PATH_PREFIX = "/private-media/";
 const PRIVATE_MEDIA_URL_PATTERN = /^\/private-media\/([0-9a-fA-F]{24})$/;
@@ -19,13 +23,14 @@ const resolveMinioHost = () => {
     return configuredHost;
 };
 
-export const privateMediaMinioClient = new MinioClient({
+const privateMediaMinioOptions = {
     endPoint: resolveMinioHost(),
     port: parseInt(process.env.MINIO_PORT || "9000", 10),
     useSSL: false,
     accessKey: process.env.MINIO_ROOT_USERNAME || "minioadmin",
     secretKey: process.env.MINIO_ROOT_PASSWORD || "minioadmin",
-});
+};
+export const privateMediaMinioClient = new MinioClient(privateMediaMinioOptions);
 
 export async function ensurePrivateMediaBucketExists(
     client: Pick<MinioClient, "bucketExists" | "makeBucket" | "getBucketPolicy"> = privateMediaMinioClient,
@@ -99,6 +104,90 @@ export const policyAllowsAnonymousObjectReads = (policy: unknown): boolean => {
     );
 };
 
+const getRepositoryObjectPrefix = (circleId: string, documentId: string) =>
+    `circle/${circleId}/repository/${documentId}/`;
+
+const isRepositoryBucketPrivate = (bucket: string): boolean =>
+    bucket !== "circles" && bucket !== getPublicMediaBucketName();
+
+export function requireRepositoryBucket(): string {
+    const bucket = getPrivateMediaBucketName();
+    if (!isRepositoryBucketPrivate(bucket)) throw new Error("Repository media requires a private bucket.");
+    return bucket;
+}
+
+export function prepareRepositoryPrivateMedia(document: RepositoryDocument): PrivateMedia {
+    const documentId = document._id.toHexString();
+    const prefix = getRepositoryObjectPrefix(document.circleId, documentId);
+    return {
+        _id: new ObjectId(document.mediaId),
+        storageClass: "private",
+        bucket: requireRepositoryBucket(),
+        objectKey: prefix + randomUUID() + extensionFor(document.originalFilename),
+        ownerType: "circle",
+        circleId: document.circleId,
+        resourceType: REPOSITORY_MEDIA_RESOURCE,
+        resourceId: documentId,
+        originalName: document.originalFilename,
+        contentType: document.contentType,
+        size: document.size,
+        uploadedByDid: document.uploadedByDid,
+        createdAt: document.createdAt,
+    };
+}
+
+function assertRepositoryObject(record: PrivateMedia) {
+    if (record.resourceType !== REPOSITORY_MEDIA_RESOURCE || !isValidPrivateMediaRecordStorage(record)) {
+        throw new Error("Invalid Repository media record.");
+    }
+}
+
+export function repositoryPutTransport(request = httpRequest) {
+    let putStarted = false;
+    // MinIO invokes its transport with request options. A retry on a failed HTTP response must not send
+    // another PUT for this reservation, since it could outlive cleanup of the original request.
+    return {
+        request: ((options: RequestOptions, callback: (response: IncomingMessage) => void) => {
+            if (options.method === "PUT") {
+                if (putStarted) throw new Error("Repository PUT outcome requires reconciliation.");
+                putStarted = true;
+            }
+            return request(options, callback);
+        }) as typeof httpRequest,
+    };
+}
+
+// This port only receives byte-validated uploads with a durable quota reservation.
+export const repositoryPrivateObjects = {
+    ensureBucket: ensurePrivateMediaBucketExists,
+    async put(record: PrivateMedia, bytes: Buffer, checksum: string) {
+        assertRepositoryObject(record);
+        if (bytes.length !== record.size) throw new Error("Repository file size changed.");
+        const writer = new MinioClient({ ...privateMediaMinioOptions, transport: repositoryPutTransport() });
+        await writer.putObject(record.bucket, record.objectKey, bytes, bytes.length, {
+            "Content-Type": record.contentType,
+            "X-Amz-Meta-Repository-Sha256": checksum,
+        });
+    },
+    async matches(record: PrivateMedia, checksum: string) {
+        assertRepositoryObject(record);
+        try {
+            const object = await privateMediaMinioClient.statObject(record.bucket, record.objectKey);
+            return object.size === record.size && object.metaData["repository-sha256"] === checksum;
+        } catch (error) {
+            if (error && typeof error === "object" && "code" in error &&
+                (error.code === "NotFound" || error.code === "NoSuchKey")) return false;
+            throw error;
+        }
+    },
+    async discard(record: PrivateMedia) {
+        assertRepositoryObject(record);
+        const versioning = await privateMediaMinioClient.getBucketVersioning(record.bucket);
+        if (versioning.Status) throw new Error("Repository cleanup requires verified removal of all object versions.");
+        await privateMediaMinioClient.removeObject(record.bucket, record.objectKey);
+    },
+};
+
 export type PrivateMediaOwner =
     | { ownerType: "circle"; circleId: string }
     | { ownerType: "conversation"; conversationId: string; circleId?: string };
@@ -148,13 +237,37 @@ export async function savePrivateFileWithDependencies(
     if (input.ownerType === "circle" && !ObjectId.isValid(input.circleId)) throw new Error("Invalid circle owner");
     if (input.ownerType === "conversation" && !input.conversationId) throw new Error("Invalid conversation owner");
 
+    const bucket = getPrivateMediaBucketName();
+    const ownerSegment = input.ownerType === "circle" ? input.circleId : input.conversationId;
+    let objectPrefix = `${input.ownerType}/${ownerSegment}/`;
+    const isRepositoryFile = input.resourceType === REPOSITORY_MEDIA_RESOURCE;
+    if (isRepositoryFile) {
+        const resourceId = repositoryIdSchema.safeParse(input.resourceId);
+        if (
+            input.ownerType !== "circle" ||
+            !repositoryIdSchema.safeParse(input.circleId).success ||
+            !resourceId.success ||
+            !isRepositoryBucketPrivate(bucket)
+        ) {
+            throw new Error("Invalid Repository media owner or storage.");
+        }
+        const declaredSize = Buffer.isBuffer(input.file) ? input.file.length : input.file.size;
+        if (declaredSize !== undefined && declaredSize > REPOSITORY_MAX_FILE_BYTES) {
+            throw new Error("Repository file exceeds the size limit.");
+        }
+        objectPrefix = getRepositoryObjectPrefix(input.circleId, resourceId.data);
+    }
+
     const buffer = await fileToBuffer(input.file);
     const originalName = input.originalName || (!Buffer.isBuffer(input.file) ? input.file.name : undefined);
-    const contentType =
-        input.contentType || (!Buffer.isBuffer(input.file) ? input.file.type : undefined) || "application/octet-stream";
-    const ownerSegment = input.ownerType === "circle" ? input.circleId : input.conversationId;
-    const objectKey = `${input.ownerType}/${ownerSegment}/${randomUUID()}${extensionFor(originalName)}`;
-    const bucket = getPrivateMediaBucketName();
+    const declaredType = input.contentType || (!Buffer.isBuffer(input.file) ? input.file.type : undefined);
+    let contentType = declaredType || "application/octet-stream";
+    if (isRepositoryFile) {
+        const validated = originalName && (await validateRepositoryFile(originalName, buffer, declaredType));
+        if (!validated) throw new Error("Invalid or unsupported Repository file.");
+        contentType = validated.contentType;
+    }
+    const objectKey = `${objectPrefix}${randomUUID()}${extensionFor(originalName)}`;
 
     await dependencies.ensureBucket();
     await dependencies.putObject(bucket, objectKey, buffer, buffer.length, { "Content-Type": contentType });
@@ -223,6 +336,7 @@ async function deletePrivateFileWithOwnerCheck(
     const record = await dependencies.findRecord(_id);
     if (!record) return;
     if (!isValidPrivateMediaRecordStorage(record)) throw new Error("Invalid private media record");
+    if (record.resourceType === REPOSITORY_MEDIA_RESOURCE) throw new Error("Repository media requires document cleanup.");
     if (
         expectedCircleId !== undefined &&
         (record.ownerType !== "circle" ||
@@ -258,15 +372,28 @@ export const isPrivateMediaUrl = (url?: string | null): boolean => parsePrivateM
 
 export const isValidPrivateMediaRecordStorage = (record: PrivateMedia): boolean => {
     if (record.storageClass !== "private" || record.bucket !== getPrivateMediaBucketName()) return false;
+    const isRepositoryFile = record.resourceType === REPOSITORY_MEDIA_RESOURCE;
     if (record.ownerType === "circle") {
         if (!record.circleId || !ObjectId.isValid(record.circleId)) return false;
-        const prefix = `circle/${new ObjectId(record.circleId).toHexString()}/`;
+
+        let prefix = `circle/${new ObjectId(record.circleId).toHexString()}/`;
+        if (isRepositoryFile) {
+            const resourceId = repositoryIdSchema.safeParse(record.resourceId);
+            if (
+                record.conversationId !== undefined ||
+                typeof record.objectKey !== "string" ||
+                !repositoryIdSchema.safeParse(record.circleId).success ||
+                !resourceId.success ||
+                !isRepositoryBucketPrivate(record.bucket)
+            ) return false;
+            prefix = getRepositoryObjectPrefix(record.circleId, resourceId.data);
+        }
         return new RegExp(
             `^${prefix}[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:\\.[a-z0-9]{1,10})?$`,
         ).test(record.objectKey);
     }
     return Boolean(
-        record.ownerType === "conversation" &&
+        !isRepositoryFile && record.ownerType === "conversation" &&
             record.conversationId &&
             record.objectKey.startsWith(`conversation/${record.conversationId}/`),
     );
@@ -276,7 +403,11 @@ export function getPrivateMediaResponseHeaders(record: PrivateMedia): Record<str
     const safeType = /^[\w.+-]+\/[\w.+-]+$/.test(record.contentType) ? record.contentType : "application/octet-stream";
     const inlineTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
     const disposition = inlineTypes.has(safeType) ? "inline" : "attachment";
-    const filename = encodeURIComponent(record.originalName || "download");
+    const encodedName = encodeURIComponent(record.originalName || "download");
+    const filename =
+        record.resourceType === REPOSITORY_MEDIA_RESOURCE
+            ? encodedName.replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
+            : encodedName;
     return {
         "Content-Type": safeType,
         "Content-Length": String(record.size),
@@ -290,6 +421,7 @@ type AccessDependencies = {
     findCircle: (circleId: string) => Promise<Circle | null>;
     isMember: (userDid: string, circleId: string) => Promise<boolean>;
     canReadCircle?: (userDid: string | undefined, circle: Circle) => Promise<boolean>;
+    canReadRepositoryMedia?: typeof canReadRepositoryMedia;
 };
 
 export async function canReadPrivateMediaRecord(
@@ -298,6 +430,9 @@ export async function canReadPrivateMediaRecord(
     dependencies: AccessDependencies,
 ): Promise<boolean> {
     if (!userDid || !isValidPrivateMediaRecordStorage(record)) return false;
+    if (record.resourceType === REPOSITORY_MEDIA_RESOURCE) {
+        return (dependencies.canReadRepositoryMedia ?? canReadRepositoryMedia)(userDid, record);
+    }
     if (record.ownerType !== "circle" || !record.circleId || !ObjectId.isValid(record.circleId)) return false;
 
     const circle = await dependencies.findCircle(record.circleId);
@@ -329,7 +464,12 @@ export async function resolvePrivateMediaRequest(
     dependencies: RequestAccessDependencies,
 ): Promise<PrivateMedia | null> {
     if (!ObjectId.isValid(mediaId) || !userDid) return null;
-    const record = await dependencies.findRecord(new ObjectId(mediaId));
-    if (!record || !(await dependencies.canRead(userDid, record))) return null;
+    const id = new ObjectId(mediaId);
+    const record = await dependencies.findRecord(id);
+    if (!record) return null;
+    if (record.resourceType === REPOSITORY_MEDIA_RESOURCE && (!(record._id instanceof ObjectId) || !id.equals(record._id))) {
+        return null;
+    }
+    if (!(await dependencies.canRead(userDid, record))) return null;
     return (await dependencies.objectExists(record)) ? record : null;
 }

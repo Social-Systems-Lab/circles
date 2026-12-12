@@ -64,7 +64,7 @@ async function main() {
     assert.deepEqual(expectedNeutral, {
         status: 404,
         body: "Not found",
-        headers: { "content-type": "text/plain;charset=UTF-8" },
+        headers: { "cache-control": "private, no-store", "content-type": "text/plain;charset=UTF-8" },
     });
 
     const denialCases: Array<[string, Overrides]> = [
