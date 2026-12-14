@@ -113,7 +113,7 @@ export function SignupForm(): React.ReactElement {
 
     return (
         <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="formatted w-full space-y-6">
+            <form method="post" action="/signup" onSubmit={form.handleSubmit(onSubmit)} className="formatted w-full space-y-6">
                 <h2 className="text-center text-2xl font-semibold">Sign up</h2>
                 <p className="text-center text-sm text-muted-foreground">Create an account to get started.</p>
 

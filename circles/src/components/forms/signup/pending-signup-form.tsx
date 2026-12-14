@@ -140,7 +140,7 @@ export function PendingSignupForm({
                             Development preview · no registration or verification requests are sent.
                         </p>
                     )}
-                    <form onSubmit={submit} noValidate className="space-y-5">
+                    <form method="post" action="/signup" onSubmit={submit} noValidate className="space-y-5">
                         {(
                             [
                                 ["name", "Your name", name, setName, "Your name"],

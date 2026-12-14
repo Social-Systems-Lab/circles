@@ -70,7 +70,7 @@ export function PendingRecoveryForm() {
                 </CardHeader>
                 <CardContent className="space-y-5">
                     {!submitted ? (
-                        <form onSubmit={submit} noValidate className="space-y-5">
+                        <form method="post" action="/signup/recover" onSubmit={submit} noValidate className="space-y-5">
                             <div className="space-y-2">
                                 <Label htmlFor="recovery-email">Email address</Label>
                                 <Input

@@ -84,7 +84,12 @@ export function LoginForm(): React.ReactElement {
 
     return (
         <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="formatted mb-4 w-full space-y-6 md:min-w-[400px]">
+            <form
+                method="post"
+                action="/login"
+                onSubmit={form.handleSubmit(onSubmit)}
+                className="formatted mb-4 w-full space-y-6 md:min-w-[400px]"
+            >
                 <h2 className="text-center text-2xl font-semibold">Login</h2>
                 <p className="text-center text-sm text-muted-foreground">Enter your email and password to log in.</p>
 

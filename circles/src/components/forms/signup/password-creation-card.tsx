@@ -113,7 +113,7 @@ export function PasswordCreationCard({
                             </div>
                         </div>
                     ) : (
-                        <form onSubmit={submit} noValidate className="space-y-5">
+                        <form method="post" action="/signup/continue" onSubmit={submit} noValidate className="space-y-5">
                             <p id="password-requirements" className="text-sm text-muted-foreground">
                                 Your password must be 8–128 characters long.
                             </p>
@@ -122,7 +122,6 @@ export function PasswordCreationCard({
                                 <div className="flex gap-2">
                                     <Input
                                         id="signup-password"
-                                        name="password"
                                         type={showPassword ? "text" : "password"}
                                         autoComplete="new-password"
                                         value={password}
@@ -157,7 +156,6 @@ export function PasswordCreationCard({
                                 <div className="flex gap-2">
                                     <Input
                                         id="signup-password-confirm"
-                                        name="confirmPassword"
                                         type={showConfirmation ? "text" : "password"}
                                         autoComplete="new-password"
                                         value={confirmation}
