@@ -15,6 +15,8 @@ const state: {
     request: any;
     storedReads: number;
     publicReads: number;
+    publicContent: Buffer;
+    storedContentType: string;
 } = {
     viewerDid: undefined,
     isAdmin: false,
@@ -22,6 +24,8 @@ const state: {
     request: null,
     storedReads: 0,
     publicReads: 0,
+    publicContent: Buffer.from("inert stored document"),
+    storedContentType: "application/pdf",
 };
 
 mock.module("@/lib/auth/auth", () => ({ getAuthenticatedUserDid: async () => state.viewerDid }));
@@ -44,7 +48,7 @@ mock.module("@/lib/data/db", () => ({
 mock.module("@/lib/data/storage", () => ({
     getVerificationFile: async () => {
         state.storedReads++;
-        return { stream: Readable.from("private evidence"), contentType: "application/pdf" };
+        return { stream: Readable.from("private evidence"), contentType: state.storedContentType };
     },
     isLegacyVerificationObject: (objectName: string) =>
         objectName.split("/").at(-1)?.startsWith("verification-attachment") === true,
@@ -54,7 +58,7 @@ mock.module("minio", () => ({
     Client: class {
         async getObject() {
             state.publicReads++;
-            return Readable.from("public media");
+            return Readable.from([state.publicContent]);
         }
     },
 }));
@@ -85,6 +89,8 @@ const reset = () => {
     state.request = { _id: new ObjectId(requestId), userDid: "did:subject" };
     state.storedReads = 0;
     state.publicReads = 0;
+    state.publicContent = Buffer.from("inert stored document");
+    state.storedContentType = "application/pdf";
 };
 
 const getAttachment = (id = messageId, index = "0") =>
@@ -111,8 +117,21 @@ test("verification subject succeeds", async () => {
     const response = await getAttachment();
     assert.equal(response.status, 200);
     assert.equal(await response.text(), "private evidence");
-    assert.equal(response.headers.get("content-disposition"), "inline; filename*=UTF-8''evidence.pdf");
-    assert.equal(response.headers.get("content-type"), "application/pdf");
+    assert.equal(response.headers.get("content-disposition"), "attachment; filename*=UTF-8''evidence.pdf");
+    assert.equal(response.headers.get("content-type"), "application/octet-stream");
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.match(response.headers.get("content-security-policy") ?? "", /^sandbox;/);
+});
+
+test("verification downloads ignore an inline document MIME type from storage", async () => {
+    reset();
+    state.storedContentType = "text/html";
+    const response = await getAttachment();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/octet-stream");
+    assert.match(response.headers.get("content-disposition") ?? "", /^attachment;/);
+    assert.match(response.headers.get("content-security-policy") ?? "", /^sandbox;/);
 });
 
 test("missing original name uses only the neutral attachment filename", async () => {
@@ -120,7 +139,7 @@ test("missing original name uses only the neutral attachment filename", async ()
     state.message.attachments[0].originalName = undefined;
     const response = await getAttachment();
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("content-disposition"), "inline; filename*=UTF-8''attachment");
+    assert.equal(response.headers.get("content-disposition"), "attachment; filename*=UTF-8''attachment");
     assert.doesNotMatch(response.headers.get("content-disposition") ?? "", /private-object\.pdf/);
 });
 
@@ -129,7 +148,7 @@ test("attachment response sanitizes malicious original names and never emits the
     state.message.attachments[0].originalName = "../malicious\r\n\u0000name.pdf";
     const response = await getAttachment();
     const disposition = response.headers.get("content-disposition") ?? "";
-    assert.equal(disposition, "inline; filename*=UTF-8''maliciousname.pdf");
+    assert.equal(disposition, "attachment; filename*=UTF-8''maliciousname.pdf");
     assert.doesNotMatch(disposition, /[\r\n\u0000-\u001f\u007f]/);
     assert.doesNotMatch(disposition, /private-object\.pdf/);
 });
@@ -167,15 +186,58 @@ for (const [name, route] of [
         assert.equal(state.publicReads, 0);
     });
 
-    test(`/${name} still retrieves ordinary public media`, async () => {
-        reset();
-        const response = await route.GET(new NextRequest("http://localhost"), {
-            params: Promise.resolve({ path: ["owner", "profile-picture.jpg"] }),
+    for (const [filename, signature, contentType] of [
+        ["profile.png", "89504e470d0a1a0a", "image/png"],
+        ["profile.JPG", "ffd8ff", "image/jpeg"],
+        ["profile.gif", "474946383961", "image/gif"],
+        ["profile.webp", "524946460400000057454250", "image/webp"],
+    ]) {
+        test(`/${name} serves a matching ${contentType} signature inline`, async () => {
+            reset();
+            state.publicContent = Buffer.from(signature, "hex");
+            const response = await route.GET(new NextRequest("http://localhost"), {
+                params: Promise.resolve({ path: ["owner", filename] }),
+            });
+            assert.equal(response.status, 200);
+            assert.equal(response.headers.get("content-type"), contentType);
+            assert.equal(response.headers.get("content-disposition"), "inline");
+            assert.equal(response.headers.get("cache-control"), "no-store");
+            assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+            assert.match(response.headers.get("content-security-policy") ?? "", /^sandbox;/);
+            assert.deepEqual(Buffer.from(await response.arrayBuffer()), state.publicContent);
+            assert.equal(state.publicReads, 1);
         });
-        assert.equal(response.status, 200);
-        assert.equal(await response.text(), "public media");
-        assert.equal(state.publicReads, 1);
-    });
+    }
+
+    for (const [filename, signature] of [
+        ["profile.gif", "c74946383961"],
+        ["profile.webp", "d24946460400000057454250"],
+    ]) {
+        test(`/${name} rejects a non-ASCII lookalike signature for ${filename}`, async () => {
+            reset();
+            state.publicContent = Buffer.from(signature, "hex");
+            const response = await route.GET(new NextRequest("http://localhost"), {
+                params: Promise.resolve({ path: ["owner", filename] }),
+            });
+            assert.equal(response.headers.get("content-type"), "application/octet-stream");
+            assert.equal(response.headers.get("content-disposition"), "attachment");
+        });
+    }
+
+    for (const filename of ["misleading.jpg", "graphic.svg", "report.pdf", "notes.html", "notes"]) {
+        test(`/${name} downloads unsupported or mismatched media ${filename}`, async () => {
+            reset();
+            const response = await route.GET(new NextRequest("http://localhost"), {
+                params: Promise.resolve({ path: ["owner", filename] }),
+            });
+            assert.equal(response.status, 200);
+            assert.equal(response.headers.get("content-type"), "application/octet-stream");
+            assert.equal(response.headers.get("content-disposition"), "attachment");
+            assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+            assert.match(response.headers.get("content-security-policy") ?? "", /^sandbox;/);
+            assert.equal(await response.text(), "inert stored document");
+        });
+    }
 }
 
 test("browser verification DTO exposes only route URL and original display name", () => {

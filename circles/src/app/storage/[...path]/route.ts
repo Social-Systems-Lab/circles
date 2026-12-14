@@ -47,22 +47,28 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ pat
         const buffer = await streamToBuffer(stream);
 
         const lower = objectName.toLowerCase();
-        const contentType = lower.endsWith(".png")
-            ? "image/png"
-            : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
-              ? "image/jpeg"
-              : lower.endsWith(".webp")
-                ? "image/webp"
-                : lower.endsWith(".gif")
-                  ? "image/gif"
-                  : lower.endsWith(".svg")
-                    ? "image/svg+xml"
-                    : "application/octet-stream";
+        let rasterType: string | undefined;
+        if (/\.jpe?g$/.test(lower) && buffer.toString("hex", 0, 3) === "ffd8ff") {
+            rasterType = "image/jpeg";
+        } else if (lower.endsWith(".png") && buffer.toString("hex", 0, 8) === "89504e470d0a1a0a") {
+            rasterType = "image/png";
+        } else if (lower.endsWith(".gif") && /^(GIF87a|GIF89a)$/.test(buffer.toString("latin1", 0, 6))) {
+            rasterType = "image/gif";
+        } else if (
+            lower.endsWith(".webp") &&
+            buffer.toString("latin1", 0, 4) === "RIFF" &&
+            buffer.toString("latin1", 8, 12) === "WEBP"
+        ) {
+            rasterType = "image/webp";
+        }
 
         return new NextResponse(new Uint8Array(buffer), {
             status: 200,
             headers: {
-                "Content-Type": contentType,
+                "Content-Type": rasterType ?? "application/octet-stream",
+                "Content-Disposition": rasterType ? "inline" : "attachment",
+                "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'",
+                "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "no-store",
             },
         });
