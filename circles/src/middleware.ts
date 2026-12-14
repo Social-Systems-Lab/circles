@@ -21,6 +21,14 @@ export async function middleware(request: NextRequest) {
         }
     }
 
+    if (request.method === "POST") {
+        const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+        const contentLength = Number(request.headers.get("content-length"));
+        if (contentType === "multipart/form-data" && contentLength > Number(process.env.MIDDLEWARE_BODY_SIZE_LIMIT)) {
+            return new Response("Upload request is too large.", { status: 413 });
+        }
+    }
+
     // This route uses the invitation token in the request body and has no session dependency.
     if (pathname === GUEST_INVITATION_PATH) return;
 
