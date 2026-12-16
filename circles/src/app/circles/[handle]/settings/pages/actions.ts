@@ -5,7 +5,7 @@ import { Circle, FormSubmitResponse } from "@/models/models";
 import { revalidatePath } from "next/cache";
 import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
 import { features, modules } from "@/lib/data/constants";
-import { getUserPrivate } from "@/lib/data/user";
+import { isSuperAdminDid } from "@/lib/auth/superadmin";
 import { inspectInputBounds } from "@/lib/security/bounded-input";
 
 export async function savePages(values: { _id: any; enabledModules: string[] }): Promise<FormSubmitResponse> {
@@ -35,7 +35,6 @@ export async function savePages(values: { _id: any; enabledModules: string[] }):
         if (!existingCircle) {
             throw new Error("Circle not found");
         }
-        const user = await getUserPrivate(userDid);
         const fundingWasEnabled = existingCircle.enabledModules?.includes("funding") ?? false;
         const fundingWillBeEnabled = values.enabledModules.includes("funding");
 
@@ -43,7 +42,7 @@ export async function savePages(values: { _id: any; enabledModules: string[] }):
             return { success: false, message: "Funding Needs can only be enabled on circles in this MVP." };
         }
 
-        if (fundingWasEnabled !== fundingWillBeEnabled && !user.isAdmin) {
+        if (fundingWasEnabled !== fundingWillBeEnabled && !(await isSuperAdminDid(userDid))) {
             return { success: false, message: "Only Super Admins can enable or disable Funding Needs." };
         }
 

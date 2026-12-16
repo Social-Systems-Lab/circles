@@ -233,7 +233,7 @@ export function PilotSignupForm() {
                     </p>
                 </CardHeader>
                 <CardContent>
-                    <form className="space-y-5" onSubmit={onSubmit}>
+                    <form method="post" action="/signup" className="space-y-5" onSubmit={onSubmit}>
                         <div className="hidden" aria-hidden="true">
                             <Label htmlFor="pilot-signup-website">Website</Label>
                             <Input

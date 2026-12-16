@@ -2,9 +2,8 @@
 
 import { Circle, FormSubmitResponse, ServerSettings } from "@/models/models";
 import { revalidatePath } from "next/cache";
-import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
-import { features } from "@/lib/data/constants";
-import { Circles } from "@/lib/data/db";
+import { getAuthenticatedUserDid } from "@/lib/auth/auth";
+import { isSuperAdminDid } from "@/lib/auth/superadmin";
 import { getServerSettings, updateServerSettings } from "@/lib/data/server-settings";
 import { upsertVdbCollections } from "@/lib/data/vdb";
 
@@ -17,8 +16,6 @@ export async function saveServerSettings(values: {
     openaiKey?: string;
     mapboxKey?: string;
 }): Promise<FormSubmitResponse> {
-    console.log("Saving server settings with values", values);
-
     // check if user is authorized to edit server settings
     const userDid = await getAuthenticatedUserDid();
     if (!userDid) {
@@ -27,8 +24,7 @@ export async function saveServerSettings(values: {
 
     try {
         // Check if user is admin
-        const user = await Circles.findOne({ did: userDid });
-        if (!user?.isAdmin) {
+        if (!(await isSuperAdminDid(userDid))) {
             return { success: false, message: "You are not authorized to edit server settings" };
         }
 

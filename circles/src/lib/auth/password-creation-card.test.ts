@@ -7,6 +7,26 @@ const actions = readFileSync("src/components/forms/signup/pending-actions.ts", "
 const runtime = readFileSync("src/lib/auth/pending-registration-runtime.ts", "utf8");
 const verificationRoute = readFileSync("src/app/(auth)/signup/verify/route.ts", "utf8");
 
+for (const [sourcePath, fallback] of [
+    ["src/components/forms/signup/password-creation-card.tsx", "/signup/continue"],
+    ["src/components/forms/login/login-form.tsx", "/login"],
+    ["src/app/(auth)/reset-password/page.tsx", "/reset-password"],
+    ["src/app/(auth)/forgot-password/page.tsx", "/forgot-password"],
+    ["src/components/forms/signup/signup-form.tsx", "/signup"],
+    ["src/components/forms/signup/pending-signup-form.tsx", "/signup"],
+    ["src/components/forms/signup/pilot-signup-form.tsx", "/signup"],
+    ["src/components/forms/signup/pending-recovery-form.tsx", "/signup/recover"],
+    ["src/components/modules/admin/global-server-settings-form.tsx", "/admin"],
+    ["src/components/forms/circle-settings/server-settings-form.tsx", null],
+]) {
+    const source = readFileSync(sourcePath, "utf8");
+    const form = source.match(/<form\s[^>]*>/)?.[0] ?? "";
+    assert.match(form, /\bmethod="post"/, sourcePath);
+    if (fallback !== null) assert.ok(form.includes(`action="${fallback}"`), sourcePath);
+    assert.doesNotMatch(source, /formMethod|formAction/, sourcePath);
+}
+
+assert.doesNotMatch(card, /name="(?:password|confirmPassword)"/, "native signup fallback excludes password fields");
 assert.match(card, /completePendingRegistrationAction\(password\)/);
 assert.match(card, /password\.length < 8 \|\| password\.length > 128/);
 assert.match(card, /password !== confirmation/);

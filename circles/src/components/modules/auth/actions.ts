@@ -3,7 +3,6 @@
 import { z } from "zod";
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
 import { Circles, db } from "@/lib/data/db";
-import { Circle, UserPrivate } from "@/models/models";
 import { ObjectId } from "mongodb";
 import { sendEmail } from "@/lib/data/email";
 import { getUserPrivate } from "@/lib/data/user";
@@ -11,7 +10,11 @@ import { sendVerificationRequestNotification } from "@/lib/data/notifications";
 import { getVerificationStatus as getStatus } from "@/lib/data/user";
 import { buildVerifiedUserSet, getRestrictedActionMessage, isVerifiedUser } from "@/lib/auth/verification";
 import { isCommunityGuidelinesCompleted } from "@/lib/community-guidelines";
-import { ACTIVE_VERIFICATION_REQUEST_STATUSES, createVerificationRequest } from "@/lib/data/verification-workflow";
+import {
+    ACTIVE_VERIFICATION_REQUEST_STATUSES,
+    createVerificationRequest,
+    getVerificationAdmins,
+} from "@/lib/data/verification-workflow";
 import { getVerificationReadiness, type VerificationReadiness } from "@/lib/verification-readiness";
 
 export async function getVerificationStatus() {
@@ -95,14 +98,11 @@ export async function requestVerification(
             verificationRequestId: newRequest._id.toString(),
         });
 
-        const admins = await db.collection<Circle>("circles").find({ isAdmin: true }).toArray();
-        const adminUserPrivates = (await Promise.all(admins.map((admin) => getUserPrivate(admin.did!)))).filter(
-            (up): up is UserPrivate => up !== null,
-        );
+        const admins = await getVerificationAdmins();
 
         // Notify admins
-        if (adminUserPrivates.length > 0) {
-            await sendVerificationRequestNotification(user, adminUserPrivates);
+        if (admins.length > 0) {
+            await sendVerificationRequestNotification(user, admins);
         }
 
         let emailSent = false;

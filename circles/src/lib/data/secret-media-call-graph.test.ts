@@ -6,7 +6,6 @@ import path from "node:path";
 async function main() {
     const root = fileURLToPath(new URL("../../..", import.meta.url));
     const allowedDirectSaveFile = new Set([
-        "src/components/modules/home/actions.ts",
         "src/components/modules/chat/actions.ts",
         "src/components/modules/chat/mongo-actions.ts",
     ]);
@@ -25,17 +24,28 @@ async function main() {
     );
 
     const helper = await readFile(path.join(root, "src/lib/data/circle-media-storage.ts"), "utf8");
+    assert.match(helper, /const circleId = input\.ownerCircle\._id\?\.toString\(\)/);
+    assert.match(
+        helper,
+        /if \(getCircleVisibility\(input\.ownerCircle\) !== "secret"\) \{\s+return dependencies\.savePublic\(input\.file, input\.fileName, circleId, input\.overwrite\);\s+\}/,
+        "only a non-Secret Circle may write through public storage",
+    );
     const secretBranch = helper.slice(
         helper.indexOf("if (!(await dependencies.isMember"),
         helper.indexOf("export type OwnedMediaKind"),
     );
-    assert.match(secretBranch, /dependencies\.savePrivate\(/);
+    assert.match(secretBranch, /if \(!\(await dependencies\.isMember\(input\.actorDid, circleId\)\)\)/);
+    assert.match(secretBranch, /dependencies\.savePrivate\(\{\s+ownerType: "circle",\s+circleId,\s+file: input\.file,/);
     assert.match(secretBranch, /PRIVATE_MEDIA_PATH_PREFIX/);
     assert.doesNotMatch(secretBranch, /savePublic\(/);
     assert.doesNotMatch(secretBranch, /MINIO_BUCKET|["'`]\/storage\/|["'`]\/uploads\//);
     assert.match(helper, /parsePrivateMediaUrl\(url\)/);
     assert.match(helper, /expectedCircleId/);
-    assert.match(helper, /dependencies\.deletePrivate\(classified\.mediaId!, new ObjectId\(expectedCircleId\)/);
+    assert.match(
+        helper,
+        /const circleId = new ObjectId\(expectedCircleId\)\.toHexString\(\);[\s\S]*?dependencies\.deletePrivate\(classified\.mediaId!, circleId\)/,
+        "private deletion must pass the canonical expected Circle ID",
+    );
     const circlePersist = helper.indexOf("await persist()");
     const circleCleanup = helper.indexOf("return cleanup([...new Set(urls)], expectedCircleId)", circlePersist);
     assert.ok(circlePersist >= 0 && circleCleanup >= 0 && circlePersist < circleCleanup);
@@ -50,6 +60,32 @@ async function main() {
         const source = await readFile(path.join(root, caller), "utf8");
         assert.match(source, /saveCircleOwnedFile\(/, `${caller} must delegate media selection to the real helper`);
     }
+
+    const homeActions = await readFile(path.join(root, "src/components/modules/home/actions.ts"), "utf8");
+    assert.match(
+        homeActions,
+        /import \{[^}]*\bsaveCircleOwnedFile\b[^}]*\} from "@\/lib\/data\/circle-media-storage"/,
+    );
+    const replacementStart = homeActions.indexOf("async function persistCircleFieldEdit");
+    const replacementEnd = homeActions.indexOf("export const updateUser", replacementStart);
+    assert.ok(replacementStart >= 0 && replacementEnd > replacementStart, "the inline replacement helper must exist");
+    const replacement = homeActions.slice(replacementStart, replacementEnd);
+    assert.match(
+        replacement,
+        /const picture = await prepareCirclePicture\(edit\.picture\);\s+updateData\.picture = await saveCircleOwnedFile\(\{\s+actorDid: userDid,\s+ownerCircle,\s+file: picture,/,
+        "the replacement helper sends only validated bytes and the resolved Circle to the private-media-aware writer",
+    );
+    assert.doesNotMatch(replacement, /\b(?:saveFile|savePublic|savePrivateFile|putObject)\s*\(/);
+    const circleFieldActionStart = homeActions.indexOf("export const updateCircleField", replacementEnd);
+    assert.ok(circleFieldActionStart > replacementEnd, "the inline Circle action must exist");
+    assert.match(
+        homeActions.slice(replacementEnd, circleFieldActionStart),
+        /await persistCircleFieldEdit\(currentUser, ownerId, userDid, edit\)/,
+    );
+    assert.match(
+        homeActions.slice(circleFieldActionStart),
+        /await persistCircleFieldEdit\(ownerCircle, ownerId, userDid, edit\)/,
+    );
 
     const privateMedia = await readFile(path.join(root, "src/lib/data/private-media.ts"), "utf8");
     assert.match(privateMedia, /record\.ownerType !== "circle"/);

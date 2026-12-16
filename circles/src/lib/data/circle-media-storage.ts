@@ -224,10 +224,14 @@ export async function deleteCircleOwnedMedia(
     dependencies: DeleteDependencies = defaultDeleteDependencies,
 ): Promise<void> {
     if (!ObjectId.isValid(expectedCircleId)) throw new Error("Invalid Circle media owner.");
+    const circleId = new ObjectId(expectedCircleId).toHexString();
     const classified = classifyOwnedMediaUrl(url);
     if (classified.kind === "private") {
-        await dependencies.deletePrivate(classified.mediaId!, new ObjectId(expectedCircleId).toHexString());
+        await dependencies.deletePrivate(classified.mediaId!, circleId);
     } else if (classified.kind === "public") {
-        await dependencies.deletePublic(url);
+        const path = new URL(url, "http://localhost").pathname;
+        if (path.startsWith(`/storage/${circleId}/`)) {
+            await dependencies.deletePublic(path);
+        }
     }
 }

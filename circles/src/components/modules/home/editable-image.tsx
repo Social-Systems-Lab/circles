@@ -46,7 +46,10 @@ const EditableImage: React.FC<EditableImageProps> = ({
             const formData = new FormData();
             formData.append(id, file);
 
-            const result = await updateCircleField(circleId, formData);
+            const result = await updateCircleField(circleId, formData).catch(() => ({
+                success: false as const,
+                message: "The picture could not be uploaded. Select an image up to 10 MiB and try again.",
+            }));
             if (result.success) {
                 toast({ title: "Success", description: result.message });
 
