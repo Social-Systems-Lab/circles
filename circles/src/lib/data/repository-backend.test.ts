@@ -834,6 +834,86 @@ integration("canonical administrators alone can purge and a durable claim defeat
     assert.equal((await f.download(member, source.mediaId)).status, 404);
 });
 
+integration("a late scheduled retry cannot modify a tombstone finalized by a manual purge", async () => {
+    const f = fixture();
+    const original = request();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), original);
+    const otherFile = sample("keep this document");
+    const survivor = await f.uploads.upload(admin, f.id, otherFile, request());
+    const filter = { _id: new ObjectId(id) };
+    const { mediaId } = (await f.documents.findOne(filter))!;
+    await f.catalog.recycle(admin, f.id, id);
+    f.time.value = new Date(f.time.value.getTime() + REPOSITORY_RETENTION_MS);
+
+    // Hold the scheduled worker inside discard until the administrator finishes the same claim.
+    // Its stale objectRemovedAt update will then miss and take the retry path.
+    let manualStatus: string | undefined;
+    let finalized: unknown;
+    f.hooks.discard = async () => {
+        f.hooks.discard = async () => {};
+        manualStatus = (await f.purge.permanentlyDelete(admin, f.id, id)).status;
+        finalized = await f.documents.findOne(filter);
+    };
+
+    const batch = await f.purge.runBatch();
+    assert.equal(batch.examined, 1);
+    assert.equal(manualStatus, "deleted");
+    const tombstone = (await f.documents.findOne(filter))!;
+    assert.deepEqual(Object.keys(tombstone).sort(), ["_id", "circleId", "lifecycle"]);
+    assert.deepEqual(tombstone, finalized);
+    assert.equal(tombstone.lifecycle.state, "purged");
+    assert.deepEqual(await f.purge.runBatch(), { examined: 0, deleted: 0, pending: 0 });
+    assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "deleted" });
+    await assert.rejects(f.catalog.restore(admin, f.id, id), /unavailable/);
+    await assert.rejects(f.uploads.upload(admin, f.id, sample(), original), /already in use/);
+    assert.equal((await f.download(member, mediaId)).status, 404);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, otherFile.size);
+    assert.equal(f.blobs.size, 1);
+    const remaining = (await f.documents.findOne({ _id: new ObjectId(survivor.id) }))!;
+    assert.equal(await (await f.download(member, remaining.mediaId)).text(), "keep this document");
+});
+
+integration("unfinished purge operations retain their retry delay through quota settlement", async () => {
+    const f = fixture();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), request());
+    await f.catalog.recycle(admin, f.id, id);
+    f.time.value = new Date(f.time.value.getTime() + REPOSITORY_RETENTION_MS);
+
+    const expectDelayedRetry = async () => {
+        assert.deepEqual(await f.purge.runBatch(), { examined: 1, deleted: 0, pending: 1 });
+        f.time.value = new Date(f.time.value.getTime() + 10 * 60_000 - 1);
+        assert.deepEqual(await f.purge.runBatch(), { examined: 0, deleted: 0, pending: 0 });
+        f.time.value = new Date(f.time.value.getTime() + 1);
+    };
+
+    // A failed lookup leaves the expired document recycled, without a claim.
+    const findCircle = f.visibility.findCircle;
+    f.visibility.findCircle = async () => null;
+    await expectDelayedRetry();
+    f.visibility.findCircle = findCircle;
+
+    // A failed deletion leaves a durable claim and the original object.
+    f.hooks.discard = async () => {
+        throw new Error("Synthetic object-store failure");
+    };
+    await expectDelayedRetry();
+    assert.equal(f.blobs.size, 1);
+    f.hooks.discard = async () => {};
+
+    // Once the object is gone, a purged record still needs retries until accounting finishes.
+    const release = f.quota.releasePurged;
+    f.quota.releasePurged = async () => false;
+    await expectDelayedRetry();
+    assert.equal(f.blobs.size, 0);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    f.quota.releasePurged = release;
+
+    assert.deepEqual(await f.purge.runBatch(), { examined: 1, deleted: 1, pending: 0 });
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 0);
+    const tombstone = (await f.documents.findOne({ _id: new ObjectId(id) }))!;
+    assert.deepEqual(Object.keys(tombstone).sort(), ["_id", "circleId", "lifecycle"]);
+});
+
 integration("purging rejects foreign object paths, shared object aliases and missing canonical circles", async () => {
     const f = fixture();
     const { id } = await f.uploads.upload(admin, f.id, sample(), request());

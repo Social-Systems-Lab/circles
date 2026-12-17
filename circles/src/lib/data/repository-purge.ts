@@ -247,8 +247,9 @@ export function createRepositoryPurge({
                 } catch {
                     // The durable claim or accounting tombstone remains safe to resume.
                 }
+                // Recheck eligibility atomically: another worker may have settled the tombstone.
                 await records.updateOne(
-                    { _id: record._id, circleId: record.circleId, "lifecycle.state": { $ne: "active" } },
+                    { ...ready, _id: record._id, circleId: record.circleId },
                     { $set: { maintenanceAfter: new Date(date.getTime() + RETRY_DELAY_MS) } },
                 );
             }
