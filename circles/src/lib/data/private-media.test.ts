@@ -155,6 +155,41 @@ async function main() {
         "active content is never served inline",
     );
 
+    for (const resourceType of [
+        "circle",
+        "post",
+        "task",
+        "goal",
+        "issue",
+        "proposal",
+        "event",
+        "funding",
+        "chat-message",
+    ] as const) {
+        for (const [contentType, disposition] of [
+            ["application/pdf", "attachment"],
+            ["image/png", "inline"],
+        ] as const) {
+            const headers = getPrivateMediaResponseHeaders({
+                ...record,
+                resourceType,
+                contentType,
+                originalName: "O'Reilly copy",
+            });
+            assert.deepEqual(
+                headers,
+                {
+                    "Content-Type": contentType,
+                    "Content-Length": "3",
+                    "Content-Disposition": disposition + "; filename*=UTF-8''O'Reilly%20copy",
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+                resourceType,
+            );
+        }
+    }
+
     const originalPrivateBucket = process.env.MINIO_PRIVATE_BUCKET;
     const originalPublicBucket = process.env.MINIO_BUCKET;
     try {

@@ -299,29 +299,91 @@ integration("rejected Office files create no storage calls, media, documents or 
     assert.equal(await f.quotas.countDocuments(), 0);
 });
 
-integration("Office files use canonical MIME and download as private attachments", async () => {
+const repositoryCsp = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'";
+
+async function checkDownload(
+    f: ReturnType<typeof fixture>,
+    name: string,
+    bytes: Buffer,
+    mime: string,
+    disposition: "attachment" | "inline",
+) {
+    const file = new File([new Uint8Array(bytes)], name, { type: "application/octet-stream" });
+    const saved = await f.uploads.upload(moderator, f.id, file, request());
+    const row = await f.catalog.get(member, f.id, saved.id);
+    assert.equal(row.contentType, mime);
+    assert.match(row.downloadUrl, /^\/private-media\/[a-f0-9]{24}$/);
+    const mediaId = row.downloadUrl.split("/").at(-1)!;
+    assert.equal((await f.download(outsider, mediaId)).status, 404);
+    const response = await f.download(member, mediaId);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Security-Policy"), repositoryCsp);
+    assert.equal(response.headers.get("Content-Type"), disposition === "inline" ? mime : "application/octet-stream");
+    assert.equal(response.headers.get("Content-Disposition"), disposition + "; filename*=UTF-8''" + name);
+    assert.equal(response.headers.get("Content-Length"), String(bytes.length));
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    assert.equal((await f.documents.findOne({ _id: new ObjectId(saved.id) }))?.contentType, mime);
+    assert.equal((await f.media.findOne({ _id: new ObjectId(mediaId) }))?.contentType, mime);
+    assert.equal((await f.catalog.get(member, f.id, saved.id)).contentType, mime);
+}
+
+integration("Office downloads are sandboxed binary attachments with canonical catalogue MIME types", async () => {
     const f = fixture();
     let used = 0;
     for (const format of officeExamplesList) {
         const bytes = officeTestZip(officeTestEntries(format));
-        const file = new File([new Uint8Array(bytes)], "Synthetic." + format, { type: "application/octet-stream" });
-        const saved = await f.uploads.upload(moderator, f.id, file, request());
-        const row = await f.catalog.get(member, f.id, saved.id);
-        const mime = officeExamples[format].mime;
-        assert.equal(row.contentType, mime);
-        assert.match(row.downloadUrl, /^\/private-media\/[a-f0-9]{24}$/);
-        const mediaId = row.downloadUrl.split("/").at(-1)!;
-        assert.equal((await f.download(outsider, mediaId)).status, 404);
-        const response = await f.download(member, mediaId);
-        assert.equal(response.status, 200);
-        assert.equal(response.headers.get("Content-Type"), mime);
-        assert.equal(response.headers.get("Content-Disposition"), "attachment; filename*=UTF-8''Synthetic." + format);
-        assert.equal(response.headers.get("Cache-Control"), "private, no-store");
-        assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
-        assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
-        used += file.size;
+        await checkDownload(f, "Synthetic." + format, bytes, officeExamples[format].mime, "attachment");
+        used += bytes.length;
     }
     assert.equal((await f.uploads.usage(admin, f.id)).activeBytes, used);
+});
+
+integration("PDF, TXT and CSV downloads are sandboxed binary attachments", async () => {
+    const f = fixture();
+    const source = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+    const pdf = Buffer.from(
+        source +
+            "xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \n" +
+            "trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n" +
+            source.length +
+            "\n%%EOF\n",
+    );
+    await checkDownload(f, "report.pdf", pdf, "application/pdf", "attachment");
+    await checkDownload(f, "notes.txt", Buffer.from("Café"), "text/plain", "attachment");
+    await checkDownload(f, "data.csv", Buffer.from("a,b\r\n1,2\r\n"), "text/csv", "attachment");
+});
+
+integration("validated JPEG, PNG, WebP and GIF files retain their raster MIME types inline", async () => {
+    const f = fixture();
+    const { default: sharp } = await import("sharp");
+    for (const format of ["jpeg", "png", "webp", "gif"] as const) {
+        const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: "#123456" } })
+            .toFormat(format)
+            .toBuffer();
+        await checkDownload(f, "preview." + format, image, "image/" + format, "inline");
+    }
+});
+
+integration("recycled and permanently deleted downloads match an unauthorized response exactly", async () => {
+    const f = fixture();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), request());
+    const { mediaId } = (await f.documents.findOne({ _id: new ObjectId(id) }))!;
+    const denial = async (viewer: string) => {
+        const response = await f.download(viewer, mediaId);
+        assert.equal(response.status, 404);
+        assert.equal(await response.text(), "Not found");
+        assert.deepEqual(Object.fromEntries(response.headers), {
+            "cache-control": "private, no-store",
+            "content-type": "text/plain;charset=UTF-8",
+        });
+    };
+    await denial(outsider);
+    await f.catalog.recycle(admin, f.id, id);
+    await denial(member);
+    assert.equal((await f.purge.permanentlyDelete(admin, f.id, id)).status, "deleted");
+    await denial(admin);
 });
 
 integration("standalone Mongo atomically stops simultaneous uploads above the allowance", async () => {

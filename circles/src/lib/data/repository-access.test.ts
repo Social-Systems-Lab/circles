@@ -19,7 +19,11 @@ import {
     modules,
 } from "./constants";
 import { saveCircleOwnedFile } from "./circle-media-storage";
-import { deleteCirclePrivateFileWithDependencies, savePrivateFileWithDependencies } from "./private-media";
+import {
+    deleteCirclePrivateFileWithDependencies,
+    getPrivateMediaResponseHeaders,
+    savePrivateFileWithDependencies,
+} from "./private-media";
 import { canAccessRepository, canReadRepositoryMedia, getRepositoryAccess } from "./repository-access";
 
 const id = new ObjectId();
@@ -268,9 +272,10 @@ test("private Repository delivery uses the canonical document or returns a neutr
         parent: unknown,
         membership: Member | null = member,
         owner: Circle = circle,
+        authenticated = true,
     ) => {
         const handler = createPrivateMediaGetHandler({
-            authenticate: async () => viewer,
+            authenticate: async () => (authenticated ? viewer : undefined),
             findRecord: async () => media,
             findCircle: async () => {
                 genericReads++;
@@ -308,6 +313,18 @@ test("private Repository delivery uses the canonical document or returns a neutr
         [repositoryMedia, { ...document, contentType: "image/png" }],
         [repositoryMedia, { ...document, size: 8 }],
         [repositoryMedia, recycled],
+        [
+            { ...repositoryMedia, originalName: "bad\r\nX-Injection: 1.txt" },
+            { ...document, originalFilename: "bad\r\nX-Injection: 1.txt" },
+        ],
+        [
+            { ...repositoryMedia, originalName: "../notes.txt" },
+            { ...document, originalFilename: "../notes.txt" },
+        ],
+        [
+            { ...repositoryMedia, contentType: "image/png" },
+            { ...document, contentType: "image/png" },
+        ],
         [{ ...repositoryMedia, resourceId: undefined }, document],
         [{ ...repositoryMedia, resourceId: "invalid" }, document],
         [{ ...repositoryMedia, resourceId: otherId }, document],
@@ -319,7 +336,10 @@ test("private Repository delivery uses the canonical document or returns a neutr
         assert.equal(await response.text(), "Not found");
         assert.equal(response.headers.get("cache-control"), "private, no-store");
         assert.equal(response.headers.get("content-disposition"), null);
+        assert.equal(response.headers.get("content-security-policy"), null);
     }
+    assert.equal((await invoke(repositoryMedia, document, member, circle, false)).status, 404);
+    assert.equal((await invoke(repositoryMedia, document, { ...member, circleId: otherId })).status, 404);
     assert.equal((await invoke(repositoryMedia, document, null)).status, 404);
     assert.equal((await invoke(repositoryMedia, document, member, { ...circle, enabledModules: [] })).status, 404);
     assert.equal(storageReads, 0);
@@ -330,9 +350,33 @@ test("private Repository delivery uses the canonical document or returns a neutr
     assert.equal(await response.text(), "content");
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("content-type"), "application/octet-stream");
+    assert.equal(
+        response.headers.get("content-security-policy"),
+        "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'",
+    );
     assert.equal(response.headers.get("content-disposition"), "attachment; filename*=UTF-8''O%27Reilly.txt");
     assert.equal(storageReads, 2);
     assert.equal(genericReads, 0);
+});
+
+test("Repository filenames are encoded as one UTF-8 parameter and unsupported images never render inline", () => {
+    const headers = getPrivateMediaResponseHeaders({
+        ...repositoryMedia,
+        originalName: "Café's (draft)!*;%.txt",
+    });
+    assert.equal(
+        headers["Content-Disposition"],
+        "attachment; filename*=UTF-8''Caf%C3%A9%27s%20%28draft%29%21%2A%3B%25.txt",
+    );
+    for (const [originalName, contentType] of [
+        ["active.svg", "image/svg+xml"],
+        ["notes.txt", "image/png"],
+    ]) {
+        const result = getPrivateMediaResponseHeaders({ ...repositoryMedia, originalName, contentType });
+        assert.equal(result["Content-Type"], "application/octet-stream");
+        assert.match(result["Content-Disposition"], /^attachment;/);
+    }
 });
 
 test("Repository writes use the dedicated private namespace and generic circle cleanup cannot delete them", async () => {

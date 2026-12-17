@@ -8,7 +8,7 @@ import { Circles, Members, PrivateMediaCollection } from "@/lib/data/db";
 import { canReadCircle } from "@/lib/data/circle-visibility-policy";
 import { REPOSITORY_MEDIA_RESOURCE, repositoryIdSchema, type RepositoryDocument } from "@/models/repository";
 import { canReadRepositoryMedia } from "./repository-access";
-import { REPOSITORY_MAX_FILE_BYTES, validateRepositoryFile } from "./repository-file-policy";
+import { getRepositoryFilenameType, REPOSITORY_MAX_FILE_BYTES, validateRepositoryFile } from "./repository-file-policy";
 
 export const PRIVATE_MEDIA_PATH_PREFIX = "/private-media/";
 const PRIVATE_MEDIA_URL_PATTERN = /^\/private-media\/([0-9a-fA-F]{24})$/;
@@ -423,21 +423,28 @@ export const isValidPrivateMediaRecordStorage = (record: PrivateMedia): boolean 
 };
 
 export function getPrivateMediaResponseHeaders(record: PrivateMedia): Record<string, string> {
+    const repository = record.resourceType === REPOSITORY_MEDIA_RESOURCE;
     const safeType = /^[\w.+-]+\/[\w.+-]+$/.test(record.contentType) ? record.contentType : "application/octet-stream";
     const inlineTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-    const disposition = inlineTypes.has(safeType) ? "inline" : "attachment";
+    // Repository access already verifies the canonical document and its validated file metadata.
+    const inline =
+        inlineTypes.has(safeType) && (!repository || getRepositoryFilenameType(record.originalName ?? "") === safeType);
+    const disposition = inline ? "inline" : "attachment";
     const encodedName = encodeURIComponent(record.originalName || "download");
-    const filename =
-        record.resourceType === REPOSITORY_MEDIA_RESOURCE
-            ? encodedName.replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-            : encodedName;
-    return {
-        "Content-Type": safeType,
+    const filename = repository
+        ? encodedName.replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
+        : encodedName;
+    const headers: Record<string, string> = {
+        "Content-Type": repository && !inline ? "application/octet-stream" : safeType,
         "Content-Length": String(record.size),
         "Content-Disposition": `${disposition}; filename*=UTF-8''${filename}`,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     };
+    if (repository) {
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'";
+    }
+    return headers;
 }
 
 type AccessDependencies = {
