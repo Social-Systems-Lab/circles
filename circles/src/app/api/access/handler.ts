@@ -13,6 +13,7 @@ type AccessHandlerDependencies = {
     isCirclePublished: (circle: Circle) => boolean;
     isModuleEnabled: (circle: Circle, moduleHandle: string) => boolean;
     canEditAbout: (viewerDid: string, circleId: string) => Promise<boolean>;
+    canViewRepository?: (viewerDid: string, circleId: string) => Promise<boolean>;
 };
 
 const neutralCircleNotFound = () => NextResponse.json({ notFound: true, notFoundType: "circle" }, { status: 404 });
@@ -48,6 +49,13 @@ export const createAccessPostHandler = (dependencies: AccessHandlerDependencies)
             const userDid = await resolveAuthenticatedViewerDid(dependencies.authenticate);
             if (!circle || !(await dependencies.canReadCircle(userDid, circle))) {
                 return neutralCircleNotFound();
+            }
+
+            if (safeModuleHandle === "repository") {
+                if (!userDid || !circle._id || !(await dependencies.canViewRepository?.(userDid, circle._id.toString()))) {
+                    return neutralCircleNotFound();
+                }
+                return NextResponse.json({ authenticated: true, authorized: true });
             }
 
             let membership: Member | null | undefined;
