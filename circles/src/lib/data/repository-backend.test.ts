@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { MongoClient, ObjectId } from "mongodb";
+import { createRepositoryUploadHandler } from "@/app/api/repository/[circleId]/upload/handler";
 import { createPrivateMediaGetHandler } from "@/app/private-media/[mediaId]/handler";
 import type { Circle, Member, PrivateMedia } from "@/models/models";
 import type { RepositoryCategory, RepositoryDocument } from "@/models/repository";
@@ -342,6 +343,107 @@ integration("standalone Mongo atomically stops simultaneous uploads above the al
         availableBytes: 4,
     });
     await assert.rejects(f.uploads.usage(moderator, f.id), /unavailable/);
+});
+
+function uploadEndpoint(f: ReturnType<typeof fixture>) {
+    const post = createRepositoryUploadHandler({
+        authenticate: async () => moderator,
+        authorize: (did, circleId, operation) => canAccessRepository(did, circleId, operation, f.visibility),
+        upload: f.uploads.upload,
+    });
+    return (file: File, requestId: string, title: string) => {
+        const body = new FormData();
+        body.set("requestId", requestId);
+        body.set("file", file);
+        body.set("title", title);
+        const origin = "http://127.0.0.1:1";
+        const request = new Request(origin + "/api/repository/" + f.id + "/upload", {
+            method: "POST",
+            headers: { origin },
+            body,
+        });
+        return post(request, { params: Promise.resolve({ circleId: f.id }) });
+    };
+}
+
+integration("permission revoked while receiving a file prevents quota and storage changes", async () => {
+    const f = fixture();
+    const handle = createRepositoryUploadHandler({
+        authenticate: async () => moderator,
+        authorize: (did, id, operation) => canAccessRepository(did, id, operation, f.visibility),
+        upload: f.uploads.upload,
+    });
+    const data = new FormData();
+    data.set("requestId", randomUUID());
+    data.set("file", sample());
+    const origin = "http://127.0.0.1:1";
+    const encoded = new Response(data);
+    const body = new ReadableStream({
+        async pull(controller) {
+            f.roles.delete(moderator);
+            controller.enqueue(new Uint8Array(await encoded.arrayBuffer()));
+            controller.close();
+        },
+    }, { highWaterMark: 0 });
+    const options = {
+        method: "POST", body, duplex: "half",
+        headers: { origin, "content-type": encoded.headers.get("content-type")! },
+    };
+    const request = new Request(origin + "/api/repository/" + f.id + "/upload", options);
+    assert.equal((await handle(request, { params: Promise.resolve({ circleId: f.id }) })).status, 404);
+    assert.equal(request.bodyUsed, true);
+    assert.equal(f.hooks.puts, 0);
+    assert.equal(await f.quotas.countDocuments(), 0);
+    assert.equal(await f.documents.countDocuments(), 0);
+    assert.equal(await f.media.countDocuments(), 0);
+});
+
+integration("the endpoint validates, stores and charges 10, 11 and 25 MiB uploads", async () => {
+    const f = fixture();
+    const send = uploadEndpoint(f);
+    let total = 0;
+    for (const size of [10, 11, 25]) {
+        const bytes = size * 1024 * 1024;
+        const file = new File([Buffer.alloc(bytes, 65)], "notes.txt", { type: "text/plain" });
+        const response = await send(file, randomUUID(), "Notes");
+        assert.equal(response.status, 200);
+        total += bytes;
+        assert.equal((await f.uploads.usage(admin, f.id)).activeBytes, total);
+    }
+    assert.equal(f.hooks.puts, 3);
+    assert.equal(f.blobs.size, 3);
+    assert.equal(await f.documents.countDocuments(), 3);
+});
+
+integration("the upload endpoint rechecks metadata and recovers a lost PUT response with the same request ID", async () => {
+    const f = fixture();
+    const post = uploadEndpoint(f);
+    const requestId = randomUUID();
+    const send = (title: string) => post(sample(), requestId, title);
+    f.roles.delete(moderator);
+    assert.equal((await send("Notes")).status, 404);
+    f.roles.set(moderator, "moderators");
+    assert.equal((await send("x".repeat(201))).status, 400);
+    assert.equal(await f.quotas.countDocuments(), 0);
+    assert.equal(f.hooks.puts, 0);
+
+    f.hooks.afterPut = async () => {
+        throw new Error("Synthetic lost acknowledgement");
+    };
+    const pending = await send("Notes");
+    assert.equal(pending.status, 400);
+    assert.match((await pending.json()).message, /same request ID/);
+    assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 7);
+    const retry = await send("Notes");
+    assert.equal(retry.status, 200);
+    const result = await retry.json();
+    assert.equal(result.ok, true);
+    assert.deepEqual(await (await send("Notes")).json(), result);
+    assert.equal((await send("Changed")).status, 400);
+    assert.equal(f.hooks.puts, 1);
+    assert.equal(await f.documents.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 0);
 });
 
 integration("lost PUT acknowledgement stays charged and a matching retry publishes just once", async () => {

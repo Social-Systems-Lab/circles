@@ -5,7 +5,7 @@ import { Circles, PrivateMediaCollection, RepositoryCategories, RepositoryDocume
 import { createRepositoryCatalog, RepositoryError, parseRepositoryId } from "@/lib/data/repository-catalog";
 import { createRepositoryQuotaStore } from "@/lib/data/repository-quota";
 import { createRepositoryPurge } from "@/lib/data/repository-purge";
-import { createRepositoryUploads, readRepositoryUploadForm } from "@/lib/data/repository-upload";
+import { createRepositoryUploads } from "@/lib/data/repository-upload";
 
 const catalog = createRepositoryCatalog({
     documents: RepositoryDocuments,
@@ -40,13 +40,6 @@ async function run<T>(circle: unknown, action: (did: string, circleId: string) =
             message: error instanceof RepositoryError ? error.message : "Repository unavailable.",
         };
     }
-}
-
-export async function uploadRepositoryFile(circleId: string, data: FormData) {
-    return run(circleId, (did, id) => {
-        const { file, values } = readRepositoryUploadForm(data);
-        return uploads.upload(did, id, file, values);
-    });
 }
 
 export async function getRepositoryStorageUsage(circleId: string) {

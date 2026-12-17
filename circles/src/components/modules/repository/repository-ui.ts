@@ -4,7 +4,6 @@ import type {
     listRecycledRepositoryDocuments,
     listRepositoryCategories,
     listRepositoryDocuments,
-    uploadRepositoryFile,
 } from "@/app/circles/[handle]/repository/actions";
 import type { getRepositoryAccess } from "@/lib/data/repository-access";
 import {
@@ -21,7 +20,7 @@ export type CategoryResult = Awaited<ReturnType<typeof listRepositoryCategories>
 export type UsageResult = Awaited<ReturnType<typeof getRepositoryStorageUsage>>;
 export type RecycleResult = Awaited<ReturnType<typeof listRecycledRepositoryDocuments>>;
 export type CategoryMutation = Awaited<ReturnType<typeof createRepositoryCategory>>;
-export type UploadResult = Awaited<ReturnType<typeof uploadRepositoryFile>>;
+export type UploadResult = { ok: true; result: { id: string } } | { ok: false; message: string };
 export type RepositoryPermissions = NonNullable<Awaited<ReturnType<typeof getRepositoryAccess>>>;
 export type LibraryDocument = Successful<DocumentResult>["documents"][number];
 export type LibraryCategory = Successful<CategoryResult>["categories"][number];
@@ -66,8 +65,31 @@ export function addUploadFiles(queue: UploadItem[], files: File[], newId = () =>
     return { next, errors };
 }
 
+export async function postRepositoryUpload(circleId: string, data: FormData): Promise<UploadResult> {
+    const response = await fetch(`/api/repository/${encodeURIComponent(circleId)}/upload`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "error",
+        body: data,
+    });
+    // Proxies can return HTML on failure. Never show those response bodies to the user.
+    if (response.status === 401) return { ok: false, message: "Your session expired. Sign in again, then retry." };
+    if (response.status === 403 || response.status === 404) {
+        return { ok: false, message: "You don’t have permission to upload here. Check your access." };
+    }
+    if (response.status === 429) return { ok: false, message: "Another upload is in progress. Retry shortly." };
+    if (response.status === 408) return { ok: false, message: "Upload timed out. Check your connection and retry." };
+    if (response.status >= 500) return { ok: false, message: "Uploads are temporarily unavailable. Retry later." };
+    const payload = await response.json();
+    if (response.ok && payload?.ok === true && typeof payload.result?.id === "string") {
+        return { ok: true, result: { id: payload.result.id } };
+    }
+    if (payload?.ok === false && typeof payload.message === "string") return { ok: false, message: payload.message };
+    throw new Error("Invalid Repository upload response.");
+}
+
 function uploadError(message: string): string {
-    if (message === "Repository unavailable.") return "Upload unavailable. Your access may have changed.";
+    if (message === "Repository unavailable.") return "Uploads are temporarily unavailable. Retry later.";
     if (message.includes("quota")) return "Not enough storage or too many uploads are pending.";
     return message;
 }

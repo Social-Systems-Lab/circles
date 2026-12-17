@@ -30,10 +30,14 @@ let categories = [category];
 let recycled = [];
 let nextId = 1100;
 let causeListError = true;
-const state = { uploads: [], usageCalls: 0 };
+const state = { usageCalls: 0 };
 window.repositoryFixture = state;
 
 export async function listRepositoryDocuments(_circle, query = {}) {
+    for (const item of await (await fetch("/fixture-uploads")).json()) {
+        documents.unshift({ ...picture, ...item, originalFilename: item.name, contentType: "text/plain",
+            downloadUrl: "/private-media/" + item.id });
+    }
     if (query.search === "simulate error" && causeListError) {
         causeListError = false;
         return { ok: false, message: "Synthetic list failure." };
@@ -102,23 +106,6 @@ export async function permanentlyDeleteRepositoryDocument(_circle, id) {
 export async function reconcileRepositoryUploads() {
     return success({ expired: 0, recovered: 0, remaining: 0 });
 }
-export async function uploadRepositoryFile(_circle, data) {
-    const file = data.get("file");
-    const name = file.name;
-    const attempt = { name, title: data.get("title"), requestId: data.get("requestId"),
-        description: data.get("description"), categoryId: data.get("categoryId") };
-    state.uploads.push(attempt);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    if (name === "retry.txt" && state.uploads.filter((item) => item.name === name).length === 1) {
-        return { ok: false, message: "Repository unavailable." };
-    }
-    const documentId = id(nextId++);
-    const item = { ...picture, id: documentId, contentType: "text/plain",
-        downloadUrl: "/private-media/" + documentId, size: file.size, title: attempt.title,
-        originalFilename: name, categoryId: attempt.categoryId };
-    documents.unshift(item);
-    return success(item);
-}
 `;
 const entry = `
 import { createRoot } from "react-dom/client";
@@ -140,7 +127,7 @@ async function render() {
                 <option value="admin">Administrator</option><option value="moderator">Moderator</option><option value="member">Member</option>
             </select></label>
         </div>
-        <RepositoryLibrary key={++version} circleId="circle" initialDocuments={documents} initialCategories={categories}
+        <RepositoryLibrary key={++version} circleId="000000000000000000000001" initialDocuments={documents} initialCategories={categories}
             initialUsage={usage || undefined} permissions={{ canReview, canManage: role !== "member", canRecycle: canReview }} />
         <Toaster />
     </>);
@@ -184,12 +171,30 @@ const png = new Uint8Array(
         "base64",
     ),
 );
+const uploads = [];
+const pending = [];
 const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
+    async fetch(request) {
         const headers = { "Cache-Control": "no-store" };
         const path = new URL(request.url).pathname;
+        if (path === "/api/repository/000000000000000000000001/upload" && request.method === "POST") {
+            const data = await request.formData();
+            const file = data.get("file");
+            const attempt = {
+                name: file.name, size: file.size, title: data.get("title"), requestId: data.get("requestId"),
+                description: data.get("description"), categoryId: data.get("categoryId"),
+            };
+            uploads.push(attempt);
+            if (attempt.name === "retry.txt" && uploads.filter((item) => item.name === attempt.name).length === 1) {
+                return Response.json({ ok: false, message: "Repository unavailable." }, { status: 404 });
+            }
+            const id = (2000 + uploads.length).toString(16).padStart(24, "0");
+            pending.push({ id, ...attempt });
+            return Response.json({ ok: true, result: { id } });
+        }
+        if (path === "/fixture-uploads") return Response.json(pending.splice(0), { headers });
         if (path === "/bundle.js")
             return new Response(js, { headers: { ...headers, "Content-Type": "text/javascript" } });
         if (path === "/styles.css") return new Response(css, { headers: { ...headers, "Content-Type": "text/css" } });
@@ -315,15 +320,17 @@ try {
         await button("Add category").click();
         await dialog.getByLabel("Category", { exact: true }).nth(1).selectOption({ label: "Upload examples" });
         await dialog.getByRole("button", { name: "Upload files", exact: true }).click();
-        await visible(dialog.getByText("Upload unavailable. Your access may have changed."));
+        await visible(dialog.getByText("You don’t have permission to upload here. Check your access."));
         await visible(dialog.getByRole("button", { name: "Retry failed files" }));
         await dialog.getByRole("button", { name: "Retry failed files" }).click();
         await visible(dialog.getByText("Uploaded", { exact: true }).nth(4));
         await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
         await visible(button("Upload files").and(page.locator(":focus")));
-        const { uploads, usageCalls } = await logs();
+        const { usageCalls } = await logs();
         assert.equal(uploads.length, 6);
         assert.ok(uploads[1].categoryId);
+        assert.match(uploads[1].requestId, /^[a-f0-9-]{36}$/);
+        assert.equal(uploads[1].size, files[1].buffer.length);
         assert.equal(uploads[0].title, "Updated upload title");
         assert.equal(uploads.filter(({ name }) => name === "notes-0.txt").length, 1);
         assert.deepEqual(uploads[1], uploads[5], "retry reuses the request identity and payload");
@@ -381,6 +388,7 @@ try {
 
         await page.setViewportSize({ width: 1200, height: 850 });
         await page.getByLabel("Fixture role").selectOption("moderator");
+        await storage.waitFor({ state: "detached" });
         await visible(button("Upload files"));
         assert.equal(await storage.count(), 0);
         assert.equal(await button("Recycle bin").count(), 0);
@@ -390,6 +398,7 @@ try {
         await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
         await visible(button("Preview New garden title"));
         await page.getByLabel("Fixture role").selectOption("member");
+        await button("Upload files").waitFor({ state: "detached" });
         await visible(heading);
         assert.equal(await button("Upload files").count(), 0);
         assert.equal(await button("Manage categories").count(), 0);

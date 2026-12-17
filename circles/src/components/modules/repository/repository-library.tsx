@@ -27,7 +27,6 @@ import {
     recycleRepositoryDocument,
     renameRepositoryCategory,
     restoreRepositoryDocument,
-    uploadRepositoryFile,
 } from "@/app/circles/[handle]/repository/actions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -52,6 +51,7 @@ import {
 import { RepositoryUploadDialog } from "./repository-upload-dialog";
 import {
     formatRepositorySize,
+    postRepositoryUpload,
     privateRepositoryUrl,
     repositoryPreviewUrl,
     type CategoryResult,
@@ -720,7 +720,7 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                     onOpenChange={setUploadOpen}
                     categories={categories}
                     createCategory={createCategory}
-                    submit={(form) => uploadRepositoryFile(circleId, form)}
+                    submit={(form) => postRepositoryUpload(circleId, form)}
                     restoreFocus={() => uploadTrigger.current?.focus()}
                     onBatchComplete={(successes) => {
                         void loadUsage();
