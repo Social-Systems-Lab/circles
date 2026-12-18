@@ -120,12 +120,10 @@ async function main() {
         "subsequent Circle uploads must delegate to the private-media-aware helper",
     );
 
-    for (const route of ["src/app/storage/[...path]/route.ts", "src/app/uploads/[...path]/route.ts"]) {
-        const source = await readFile(path.join(root, route), "utf8");
-        assert.match(source, /process\.env\.MINIO_BUCKET/);
-        assert.doesNotMatch(source, /MINIO_PRIVATE_BUCKET|privateMedia|getPrivateMediaBucketName/);
-        assert.doesNotMatch(source, /searchParams.*bucket|params.*bucket/);
-    }
+    const delivery = await readFile(path.join(root, "src/lib/data/public-media.ts"), "utf8");
+    assert.match(delivery, /getStorageBuckets\(\)\?\.publicBucket/);
+    assert.doesNotMatch(delivery, /MINIO_PRIVATE_BUCKET|privateMedia|getPrivateMediaBucketName/);
+    assert.doesNotMatch(delivery, /searchParams.*bucket|params.*bucket/);
 
     for (const caller of [
         "src/app/circles/[handle]/settings/about/actions.ts",

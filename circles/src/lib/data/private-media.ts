@@ -9,11 +9,12 @@ import { canReadCircle } from "@/lib/data/circle-visibility-policy";
 import { REPOSITORY_MEDIA_RESOURCE, repositoryIdSchema, type RepositoryDocument } from "@/models/repository";
 import { canReadRepositoryMedia } from "./repository-access";
 import { getRepositoryFilenameType, REPOSITORY_MAX_FILE_BYTES, validateRepositoryFile } from "./repository-file-policy";
+import { getStorageBuckets, readBucketPolicy, requireStorageBuckets } from "./bucket-privacy";
 
 export const PRIVATE_MEDIA_PATH_PREFIX = "/private-media/";
 const PRIVATE_MEDIA_URL_PATTERN = /^\/private-media\/([0-9a-fA-F]{24})$/;
-export const getPrivateMediaBucketName = () => process.env.MINIO_PRIVATE_BUCKET || "circles-private";
-export const getPublicMediaBucketName = () => process.env.MINIO_BUCKET || "circles";
+export const getPrivateMediaBucketName = () => requireStorageBuckets().privateBucket;
+export const getPublicMediaBucketName = () => requireStorageBuckets().publicBucket;
 
 const resolveMinioHost = () => {
     const configuredHost = process.env.MINIO_HOST || "127.0.0.1";
@@ -33,38 +34,15 @@ const privateMediaMinioOptions = {
 export const privateMediaMinioClient = new MinioClient(privateMediaMinioOptions);
 
 export async function ensurePrivateMediaBucketExists(
-    client: Pick<MinioClient, "bucketExists" | "makeBucket" | "getBucketPolicy"> = privateMediaMinioClient,
+    client: Pick<MinioClient, "bucketExists" | "getBucketPolicy"> = privateMediaMinioClient,
 ): Promise<void> {
-    const bucket = getPrivateMediaBucketName();
-    if (bucket === getPublicMediaBucketName()) {
-        throw new Error("Private media bucket must be different from the public media bucket");
-    }
-    if (!(await client.bucketExists(bucket))) {
-        try {
-            await client.makeBucket(bucket);
-        } catch (error) {
-            // Another application instance may have created it after our first check.
-            if (!(await client.bucketExists(bucket))) throw error;
-        }
-    }
+    const { privateBucket: bucket } = requireStorageBuckets();
+    if (!(await client.bucketExists(bucket))) throw new Error("Private media bucket is missing");
 
-    // A missing policy is the expected private state. Never rewrite infrastructure
-    // here: an unexpected or public policy must stop private-media use.
-    try {
-        const policy = JSON.parse(await client.getBucketPolicy(bucket));
-        if (policyAllowsAnonymousObjectReads(policy)) {
-            throw new Error("Private media bucket must not allow anonymous object reads");
-        }
-    } catch (error) {
-        if (!isNoBucketPolicyError(error)) throw error;
+    if (policyAllowsAnonymousObjectReads(await readBucketPolicy(client, bucket))) {
+        throw new Error("Private media bucket must not allow anonymous object reads");
     }
 }
-
-const isNoBucketPolicyError = (error: unknown): boolean => {
-    if (!error || typeof error !== "object") return false;
-    const code = "code" in error ? String(error.code) : "";
-    return code === "NoSuchBucketPolicy" || code === "NoSuchPolicy";
-};
 
 const containsPublicPrincipal = (principal: unknown): boolean => {
     if (typeof principal === "string") return principal.includes("*");
@@ -394,7 +372,8 @@ export const parsePrivateMediaUrl = (url?: string | null): string | null => {
 export const isPrivateMediaUrl = (url?: string | null): boolean => parsePrivateMediaUrl(url) !== null;
 
 export const isValidPrivateMediaRecordStorage = (record: PrivateMedia): boolean => {
-    if (record.storageClass !== "private" || record.bucket !== getPrivateMediaBucketName()) return false;
+    const buckets = getStorageBuckets();
+    if (!buckets || record.storageClass !== "private" || record.bucket !== buckets.privateBucket) return false;
     const isRepositoryFile = record.resourceType === REPOSITORY_MEDIA_RESOURCE;
     if (record.ownerType === "circle") {
         if (!record.circleId || !ObjectId.isValid(record.circleId)) return false;

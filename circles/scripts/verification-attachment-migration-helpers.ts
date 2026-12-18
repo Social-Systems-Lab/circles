@@ -1,4 +1,6 @@
 import { createHash } from "crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { Client } from "minio";
 
 type ObjectStat = { size: number; etag?: string };
 
@@ -94,8 +96,7 @@ const isAnonymousPrincipal = (principal: unknown): boolean => {
 
 export const hasEffectiveAnonymousGetObjectDeny = (policy: unknown, requiredResources: string[]): boolean => {
     if (!policy || typeof policy !== "object" || Array.isArray(policy)) return false;
-    const statements = (policy as { Statement?: unknown }).Statement;
-    if (!Array.isArray(statements)) return false;
+    const statements = values((policy as { Statement?: unknown }).Statement);
 
     return statements.some((statementValue) => {
         if (!statementValue || typeof statementValue !== "object" || Array.isArray(statementValue)) return false;
@@ -122,3 +123,63 @@ export const parseAndValidateAnonymousGetObjectDeny = (policyJson: string, requi
         return false;
     }
 };
+
+// Never replace an unrecognized statement list with an empty policy.
+function readPublicPolicy(raw: string) {
+    const policy = JSON.parse(raw);
+    const statements = values(policy?.Statement);
+    if (
+        !["2008-10-17", "2012-10-17"].includes(policy?.Version) ||
+        !statements.length ||
+        !statements.every(
+            (s) =>
+                s &&
+                typeof s === "object" &&
+                !Array.isArray(s) &&
+                "Effect" in s &&
+                (s.Effect === "Allow" || s.Effect === "Deny") &&
+                ("Principal" in s || "NotPrincipal" in s) &&
+                ("Action" in s || "NotAction" in s) &&
+                ("Resource" in s || "NotResource" in s),
+        )
+    )
+        throw new Error("Cannot safely extend the public bucket policy");
+    return { ...policy, Statement: statements };
+}
+
+export async function ensureLegacyVerificationDeny(
+    client: Pick<Client, "getBucketPolicy" | "setBucketPolicy">,
+    bucket: string,
+): Promise<void> {
+    const resources = [`arn:aws:s3:::${bucket}/*/verification-attachment*`];
+    const current = readPublicPolicy(await client.getBucketPolicy(bucket));
+    if (hasEffectiveAnonymousGetObjectDeny(current, resources)) return;
+
+    const deny = { Effect: "Deny", Principal: "*", Action: ["s3:GetObject"], Resource: resources };
+    const updated = { ...current, Statement: [...current.Statement, deny] };
+    await client.setBucketPolicy(bucket, JSON.stringify(updated));
+
+    const installed = readPublicPolicy(await client.getBucketPolicy(bucket));
+    if (!isDeepStrictEqual({ ...current, Statement: undefined }, { ...installed, Statement: undefined })) {
+        throw new Error("Installed policy metadata differs from the original");
+    }
+    const remaining: unknown[] = [...installed.Statement];
+    for (const original of current.Statement) {
+        const index = remaining.findIndex((entry) => isDeepStrictEqual(entry, original));
+        if (index < 0) throw new Error("Installed policy did not preserve an existing statement");
+        remaining.splice(index, 1);
+    }
+    // MinIO canonicalizes "*" as { AWS: ["*"] } and may return singletons
+    // as scalars. Accept only those encodings of the exact added statement.
+    const added = remaining[0] as PolicyStatement;
+    if (
+        remaining.length !== 1 ||
+        !isDeepStrictEqual(Object.keys(added).sort(), ["Action", "Effect", "Principal", "Resource"]) ||
+        added.Effect !== "Deny" ||
+        !["*", { AWS: "*" }, { AWS: ["*"] }].some((principal) => isDeepStrictEqual(added.Principal, principal)) ||
+        !isDeepStrictEqual(values(added.Action), deny.Action) ||
+        !isDeepStrictEqual(values(added.Resource), resources)
+    ) {
+        throw new Error("Failed to verify the installed legacy verification attachment deny");
+    }
+}
