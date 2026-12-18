@@ -8,13 +8,10 @@
 import path from "path";
 import { Client as MinioClient } from "minio";
 import { MongoClient } from "mongodb";
-import {
-    ensureVerifiedPrivateCopy,
-    hasEffectiveAnonymousGetObjectDeny,
-} from "./verification-attachment-migration-helpers";
+import { assertVerificationBucketPrivate, requireStorageBuckets } from "../src/lib/data/bucket-privacy";
+import { ensureVerifiedPrivateCopy, ensureLegacyVerificationDeny } from "./verification-attachment-migration-helpers";
 
-const PUBLIC_BUCKET = process.env.MINIO_BUCKET || "circles";
-const PRIVATE_BUCKET = process.env.MINIO_VERIFICATION_BUCKET || "circles-verification";
+const { publicBucket: PUBLIC_BUCKET, verificationBucket: PRIVATE_BUCKET } = requireStorageBuckets();
 const PRIVATE_SCHEME = "verification-private://";
 const apply = process.argv.includes("--apply");
 const mongoUri =
@@ -46,30 +43,10 @@ async function main() {
             .toArray();
         let legacyCount = 0;
 
-        if (apply && !(await minio.bucketExists(PRIVATE_BUCKET))) await minio.makeBucket(PRIVATE_BUCKET);
         if (apply) {
-            try {
-                await minio.setBucketPolicy(PRIVATE_BUCKET, "");
-            } catch (error: any) {
-                if (error?.code !== "NoSuchBucketPolicy" && error?.code !== "NoSuchPolicy") throw error;
-            }
+            await assertVerificationBucketPrivate(minio, PRIVATE_BUCKET);
 
-            const existingPolicy = JSON.parse(await minio.getBucketPolicy(PUBLIC_BUCKET));
-            const statements = Array.isArray(existingPolicy.Statement) ? existingPolicy.Statement : [];
-            const requiredResources = [`arn:aws:s3:::${PUBLIC_BUCKET}/*/verification-attachment*`];
-            if (!hasEffectiveAnonymousGetObjectDeny(existingPolicy, requiredResources)) {
-                statements.push({
-                    Effect: "Deny",
-                    Principal: "*",
-                    Action: ["s3:GetObject"],
-                    Resource: requiredResources,
-                });
-                const updatedPolicy = { ...existingPolicy, Statement: statements };
-                await minio.setBucketPolicy(PUBLIC_BUCKET, JSON.stringify(updatedPolicy));
-                if (!hasEffectiveAnonymousGetObjectDeny(updatedPolicy, requiredResources)) {
-                    throw new Error("Failed to install the legacy verification attachment deny");
-                }
-            }
+            await ensureLegacyVerificationDeny(minio, PUBLIC_BUCKET);
         }
 
         for (const message of messages) {

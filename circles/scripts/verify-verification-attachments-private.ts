@@ -1,10 +1,10 @@
 /** Read-only verifier for the verification attachment privacy migration. */
 import { Client as MinioClient } from "minio";
 import { MongoClient } from "mongodb";
+import { assertVerificationBucketPrivate, requireStorageBuckets } from "../src/lib/data/bucket-privacy";
 import { parseAndValidateAnonymousGetObjectDeny } from "./verification-attachment-migration-helpers";
 
-const PUBLIC_BUCKET = process.env.MINIO_BUCKET || "circles";
-const PRIVATE_BUCKET = process.env.MINIO_VERIFICATION_BUCKET || "circles-verification";
+const { publicBucket: PUBLIC_BUCKET, verificationBucket: PRIVATE_BUCKET } = requireStorageBuckets();
 const PRIVATE_SCHEME = "verification-private://";
 const mongoUri =
     process.env.MONGODB_URI ||
@@ -26,6 +26,7 @@ async function main() {
             .collection("verificationMessages")
             .find({ "attachments.0": { $exists: true } })
             .toArray();
+        await assertVerificationBucketPrivate(minio, PRIVATE_BUCKET);
         let checked = 0;
         for (const message of messages) {
             for (const attachment of message.attachments || []) {
@@ -35,12 +36,6 @@ async function main() {
                 await minio.statObject(PRIVATE_BUCKET, attachment.url.slice(PRIVATE_SCHEME.length));
                 checked++;
             }
-        }
-        try {
-            const policy = await minio.getBucketPolicy(PRIVATE_BUCKET);
-            if (policy) throw new Error(`${PRIVATE_BUCKET} unexpectedly has a bucket policy`);
-        } catch (error: any) {
-            if (error?.code !== "NoSuchBucketPolicy" && error?.code !== "NoSuchPolicy") throw error;
         }
         const publicPolicy = await minio.getBucketPolicy(PUBLIC_BUCKET);
         const requiredResources = [`arn:aws:s3:::${PUBLIC_BUCKET}/*/verification-attachment*`];

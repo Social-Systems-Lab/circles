@@ -103,6 +103,8 @@ docker compose -f docker-compose.local.yml up -d db minio qdrant
 
 Do not use bare `docker compose -f docker-compose.local.yml up -d` for normal local development. That starts every service in the file, including legacy Matrix-era and local proxy services.
 
+On a fresh MinIO store, follow [operator bucket provisioning](../circles/docs/PRIVATE_MEDIA_FOUNDATION.md#fresh-installation) before starting the app. Use only disposable local credentials for development. The runtime no longer creates missing buckets or changes their policies. If this is a restore, use the read-only recovery check instead.
+
 Start the app:
 
 ```bash

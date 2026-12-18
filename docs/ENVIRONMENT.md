@@ -91,6 +91,8 @@ These variables are present in `circles/.env.example` and are either active in c
 
 `src/lib/data/storage.ts` has local defaults for MinIO connection values, so importing the app does not fail without these variables. Uploads, `/storage`, and `/uploads` require a reachable MinIO service unless `LOCAL_FS_STORAGE=true` is used in non-production.
 
+Use distinct public, private and verification names. See [operator provisioning and recovery](../circles/docs/PRIVATE_MEDIA_FOUNDATION.md) before first use. Keep provisioning credentials out of the application environment.
+
 ### Qdrant
 
 | Variable | Purpose | Requirement |
@@ -151,7 +153,9 @@ These variables are read by current source or deployment code but are not in `ci
 | `CIRCLES_DEV_LOG_PASSWORD_RESET` | Allows password-reset link logging outside production. | Optional local development. |
 | `CIRCLES_LOCAL_AUTH_DIR` | Forces local auth data directory behavior. | Optional local development. |
 | `LOCAL_FS_STORAGE` | Non-production upload storage override to `public/uploads`. | Optional local development. |
-| `MINIO_BUCKET` | Bucket override for `/storage` and `/uploads`; defaults to `circles`. | Optional. |
+| `MINIO_BUCKET` | Fixed public bucket for uploads, delivery, deletion and legacy migration. | Unset or exactly `circles`. Other values fail closed and do not migrate objects. |
+| `MINIO_PRIVATE_BUCKET` | Private media bucket. | Defaults to `circles-private`. |
+| `MINIO_VERIFICATION_BUCKET` | Verification attachment bucket. | Defaults to `circles-verification`. |
 | `VDB_ENABLED` | Disables vector DB paths when set to `false`, `0`, or `off`. | Optional feature flag. |
 | `NEXT_PUBLIC_MAPBOX_TOKEN` | Browser Mapbox token used by `src/components/KamooniMap.tsx`. | Feature-specific. |
 | `DONORBOX_API_USER` | Donorbox API username for admin subscription sync/refresh. | Feature-specific. |
