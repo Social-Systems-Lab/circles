@@ -18,10 +18,11 @@ import { getUserPrivateAction } from "@/components/modules/home/actions";
 
 interface PagesSettingsFormProps {
     circle: Pick<Circle, "_id" | "enabledModules" | "circleType">;
+    showRepository: boolean;
     planEvent?: boolean;
 }
 
-export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFormProps): React.ReactElement {
+export function PagesSettingsForm({ circle, showRepository, planEvent = false }: PagesSettingsFormProps): React.ReactElement {
     const { toast } = useToast();
     const router = useRouter();
     const [user, setUser] = useAtom(userAtom);
@@ -29,7 +30,9 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
 
     // Get all available modules from features
     const availableModules: ModuleInfo[] = modules.filter(
-        (module) => !hiddenPublicModuleHandles.includes(module.handle) && (!planEvent || module.handle === "events"),
+        (module) =>
+            (!planEvent || module.handle === "events") &&
+            (module.handle === "repository" ? showRepository : !hiddenPublicModuleHandles.includes(module.handle)),
     );
 
     const form = useForm({

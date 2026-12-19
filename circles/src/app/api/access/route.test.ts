@@ -22,6 +22,7 @@ type Scenario = {
     member?: boolean;
     invalidSession?: boolean;
     canEditAbout?: boolean;
+    canViewRepository?: (did: string, id: string) => Promise<boolean>;
 };
 
 const makeHandler = ({
@@ -31,6 +32,7 @@ const makeHandler = ({
     memberGroups = member ? ["members"] : undefined,
     invalidSession = false,
     canEditAbout = false,
+    canViewRepository,
 }: Scenario) => {
     const canonicalMember: Member | null =
         memberGroups && viewerDid ? { userDid: viewerDid, circleId, userGroups: memberGroups, joinedAt: new Date() } : null;
@@ -49,6 +51,7 @@ const makeHandler = ({
             }),
         getMember: async () => canonicalMember,
         canEditAbout: async () => canEditAbout,
+        canViewRepository,
         isCirclePublished: (candidate) => candidate.publishStatus === "published",
         isModuleEnabled: (candidate, moduleHandle) => candidate.enabledModules?.includes(moduleHandle) === true,
     });
@@ -175,6 +178,33 @@ async function main() {
         assert.deepEqual(await settingsResponse(editor, page), denied);
         assert.deepEqual(await settingsResponse({ ...editor, memberGroups: ["admins"] }, page), allowed);
     }
+
+    const repository: Circle = {
+        ...baseCircle,
+        enabledModules: ["repository"],
+        accessRules: { repository: { view: ["everyone"] } },
+    };
+    assert.deepEqual(await neutral(await invoke({ circle: repository, viewerDid: "did:member" }, "repository")), expectedNeutral);
+    let policyCalls = 0;
+    const canViewRepository = async (did: string, id: string) => {
+        policyCalls += 1;
+        assert.equal(id, circleId);
+        return did === "did:member";
+    };
+    assert.deepEqual(await neutral(await invoke({ circle: repository, canViewRepository }, "repository")), expectedNeutral);
+    assert.deepEqual(await neutral(await invoke({
+        circle: { ...repository, visibility: "secret" },
+        viewerDid: "did:outsider",
+        canViewRepository,
+    }, "repository")), expectedNeutral);
+    assert.equal(policyCalls, 0);
+    assert.deepEqual(await neutral(await invoke({
+        circle: repository, viewerDid: "did:outsider", canViewRepository,
+    }, "repository")), expectedNeutral);
+    assert.deepEqual(await neutral(await invoke({
+        circle: repository, viewerDid: "did:member", member: true, canViewRepository,
+    }, "repository")), allowed);
+    assert.equal(policyCalls, 2);
 
     console.log("access route handler tests passed");
 }

@@ -7,6 +7,7 @@ import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
 import { features, modules } from "@/lib/data/constants";
 import { isSuperAdminDid } from "@/lib/auth/superadmin";
 import { inspectInputBounds } from "@/lib/security/bounded-input";
+import { isRepositoryBackendEnabled } from "@/lib/data/repository-access";
 
 export async function savePages(values: { _id: any; enabledModules: string[] }): Promise<FormSubmitResponse> {
     if (inspectInputBounds(values) || !Array.isArray(values.enabledModules) || values.enabledModules.length > 100) {
@@ -47,7 +48,11 @@ export async function savePages(values: { _id: any; enabledModules: string[] }):
         }
 
         // go through all modules and see which should be enabled
+        const repositoryAvailable = isRepositoryBackendEnabled();
         let enabledModules = modules.filter((module) => {
+            if (module.handle === "repository" && !repositoryAvailable) {
+                return existingCircle.enabledModules?.includes("repository");
+            }
             if (module.readOnly) {
                 return true;
             }

@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import { REPOSITORY_MEDIA_RESOURCE } from "@/models/repository";
 import type { Circle, PrivateMedia } from "@/models/models";
 import { getCircleVisibility } from "@/lib/data/circle-visibility-policy";
 import { canWriteCircleByLifecycle } from "@/lib/data/circle-lifecycle-policy";
@@ -39,6 +40,9 @@ export async function saveCircleOwnedFile(
     input: SaveCircleOwnedFileInput,
     dependencies: SaveDependencies = defaultSaveDependencies,
 ): Promise<FileInfo> {
+    if (input.resourceType === REPOSITORY_MEDIA_RESOURCE) {
+        throw new Error("Repository files require private document storage.");
+    }
     const circleId = input.ownerCircle._id?.toString();
     if (!input.actorDid || !circleId || !ObjectId.isValid(circleId)) throw new Error("Invalid Circle media owner.");
     if (input.ownerCircle.circleType === "user" && input.ownerCircle.visibility === "secret") {
