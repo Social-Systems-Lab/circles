@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import sharp from "sharp";
 import * as constants from "@/lib/data/constants";
 // @ts-expect-error Bun provides its test and mock APIs at runtime.
 import { beforeEach, mock, test } from "bun:test";
@@ -12,6 +13,13 @@ const state = {
     updatedRequests: [] as Array<{ requestId: string; status: "approved" | "rejected" }>,
     operations: [] as string[],
     updates: [] as Array<Record<string, unknown>>,
+    authorizedCircleIds: [] as string[],
+    canEdit: true,
+    circleReads: [] as string[],
+    uploads: [] as string[],
+    cleanupOwners: [] as string[],
+    revalidationOwners: [] as string[],
+    revalidatedPaths: [] as string[],
 };
 
 mock.module("@/lib/auth/jwt", () => ({ verifyUserToken: async () => ({ userDid: "did:viewer" }) }));
@@ -38,8 +46,14 @@ mock.module("@/lib/data/membership-requests", () => ({
     },
 }));
 mock.module("@/lib/data/circle", () => ({
-    getCircleById: async () => state.circle,
-    getCirclePath: async () => "/circles/test/",
+    getCircleById: async (id: string) => {
+        state.circleReads.push(id);
+        return state.circle;
+    },
+    getCirclePath: async (owner: { _id: string; handle: string }) => {
+        state.revalidationOwners.push(owner._id);
+        return `/circles/${owner.handle}/`;
+    },
     updateCircle: async (update: Record<string, unknown>) => void state.updates.push(update),
     getCircleByDid: async () => undefined,
     getDiscoverableCirclesByIds: async () => [],
@@ -52,7 +66,10 @@ mock.module("@/lib/auth/auth", () => ({
     getAuthenticatedUserDid: async () => "did:viewer",
     getMemberAccessLevel: async () => 0,
     getAuthorizedMembers: async () => [],
-    isAuthorized: async () => true,
+    isAuthorized: async (_did: string, id: string) => {
+        state.authorizedCircleIds.push(id);
+        return state.canEdit;
+    },
 }));
 mock.module("@/lib/data/constants", () => ({
     ...constants,
@@ -61,20 +78,30 @@ mock.module("@/lib/data/constants", () => ({
         settings: { edit_about: {} },
     },
 }));
-mock.module("@/lib/data/storage", () => ({ saveFile: async () => undefined }));
 mock.module("@/lib/data/circle-media-storage", () => ({
     cleanupCircleOwnedMedia: async () => undefined,
     collectReplacedCircleMedia: () => [],
-    persistCircleThenCleanupMedia: async (persist: () => Promise<unknown>) => {
+    persistCircleThenCleanupMedia: async (persist: () => Promise<unknown>, _urls: string[], ownerId: string) => {
         await persist();
+        state.cleanupOwners.push(ownerId);
         return { status: "success" };
     },
-    saveCircleOwnedFile: async () => undefined,
+    saveCircleOwnedFile: async ({ ownerCircle, file }: { ownerCircle: { _id: string }; file: File }) => {
+        assert.equal(file.name, "picture.png");
+        assert.equal(file.type, "image/png");
+        const metadata = await sharp(Buffer.from(await file.arrayBuffer())).metadata();
+        assert.equal(metadata.format, "png");
+        assert.equal(metadata.width, 2);
+        state.uploads.push(ownerCircle._id);
+        return { url: `/storage/${ownerCircle._id}/picture.png` };
+    },
 }));
-mock.module("next/cache", () => ({ revalidatePath: () => undefined }));
+mock.module("next/cache", () => ({
+    revalidatePath: (path: string) => void state.revalidatedPaths.push(path),
+}));
 mock.module("@/lib/data/user", () => ({
     getUser: async (did: string) => ({ did }),
-    getUserById: async () => undefined,
+    getUserById: async () => state.circle,
     getUserPrivate: async (did: string) => ({ did }),
     addBookmark: async () => undefined,
     removeBookmark: async () => undefined,
@@ -104,13 +131,7 @@ mock.module("@/lib/data/client-user-dto", () => ({
     toBookmarkStateDto: (value: unknown) => value,
     toPinStateDto: (value: unknown) => value,
 }));
-mock.module("@/lib/data/client-user-boundary", () => ({
-    executeAuthenticatedUserMutation: async () => undefined,
-    getAuthenticatedClientUserBoundary: async () => undefined,
-    getOwnedUserUpdateBoundary: async () => undefined,
-}));
-
-const { followCircle, updateCircleField } = await import("./actions");
+const { followCircle, updateCircleField, updateUser } = await import("./actions");
 const { approveMembershipRequestAction, rejectMembershipRequestAction } = await import(
     "../membership-requests/actions"
 );
@@ -135,6 +156,13 @@ beforeEach(() => {
     state.updatedRequests = [];
     state.operations = [];
     state.updates = [];
+    state.authorizedCircleIds = [];
+    state.canEdit = true;
+    state.circleReads = [];
+    state.uploads = [];
+    state.cleanupOwners = [];
+    state.revalidationOwners = [];
+    state.revalidatedPaths = [];
 });
 
 test("inline personal-profile name updates reject empty, whitespace, and too-short values before persistence", async () => {
@@ -186,6 +214,157 @@ test("inline editor keeps non-personal circle name behavior unchanged", async ()
 
     assert.equal(result.success, true);
     assert.equal(state.updates[0]?.name, "");
+});
+
+const picture = () => new File(
+    [Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWMQUHBoAGEGGAMAHvIDwZw5hGcAAAAASUVORK5CYII=", "base64")],
+    "fixture.png",
+    { type: "image/png" },
+);
+
+test("inline editors reject uneditable fields before any write-side operations", async () => {
+    state.circle = { _id: "editor-circle", circleType: "circle", handle: "community" };
+    for (const field of ["_id", "circleId", "did", "isAdmin", "visibility", "metadata.note", "picture.url"]) {
+        const form = new FormData();
+        form.set("picture", picture());
+        form.set(field, "fixture");
+        assert.equal((await updateCircleField(state.circle._id, form)).success, false, field);
+    }
+
+    const mixed = new FormData();
+    mixed.set("picture", picture());
+    mixed.set("description", picture());
+    assert.equal((await updateCircleField(state.circle._id, mixed)).success, false);
+
+    const duplicate = new FormData();
+    duplicate.set("picture", picture());
+    duplicate.append("name", "One name");
+    duplicate.append("name", "Another name");
+    assert.equal((await updateCircleField(state.circle._id, duplicate)).success, false);
+    const invalidPicture = new FormData();
+    invalidPicture.set("picture", "not a file");
+    assert.equal((await updateCircleField(state.circle._id, invalidPicture)).success, false);
+
+    assert.deepEqual(state.uploads, []);
+    assert.deepEqual(state.updates, []);
+    assert.deepEqual(state.cleanupOwners, []);
+    assert.deepEqual(state.revalidationOwners, []);
+});
+
+test("rejected pictures leave both write actions without storage, persistence, cleanup, or revalidation", async () => {
+    state.circle = { _id: "profile", circleType: "user", did: "did:viewer", handle: "profile" };
+    const valid = await picture().arrayBuffer();
+    const wide = await sharp({ create: { width: 4_097, height: 1, channels: 3, background: "black" } })
+        .png()
+        .toBuffer();
+    const raster = { create: { width: 32, height: 24, channels: 3 as const, background: "white" } };
+    const jpeg = await sharp(raster).jpeg().toBuffer();
+    const gif = await sharp(raster).gif().toBuffer();
+    for (const file of [
+        new File(["<svg xmlns='http://www.w3.org/2000/svg'/>"], "fixture.svg", { type: "image/svg+xml" }),
+        new File(["<p>fixture</p>"], "fixture.png", { type: "image/png" }),
+        new File([valid.slice(0, 38)], "truncated.png", { type: "image/png" }),
+        new File([valid.slice(0, -12)], "missing-iend.png", { type: "image/png" }),
+        new File([new Uint8Array(jpeg.subarray(0, -2))], "missing-eoi.jpg", { type: "image/jpeg" }),
+        new File([new Uint8Array(gif.subarray(0, -1))], "missing-trailer.gif", { type: "image/gif" }),
+        new File([valid], "mismatched.jpg", { type: "image/jpeg" }),
+        new File([new Uint8Array(10 * 1024 * 1024 + 1)], "oversize.png", { type: "image/png" }),
+        new File([new Uint8Array(wide)], "wide.png", { type: "image/png" }),
+    ]) {
+        const form = new FormData();
+        form.set("name", "Valid display name");
+        form.set("picture", file);
+        assert.equal((await updateCircleField("profile", form)).success, false, file.name);
+        assert.equal(await updateUser("profile", form), undefined, file.name);
+    }
+    assert.deepEqual(state.uploads, []);
+    assert.deepEqual(state.updates, []);
+    assert.deepEqual(state.cleanupOwners, []);
+    assert.deepEqual(state.revalidationOwners, []);
+    assert.deepEqual(state.revalidatedPaths, []);
+});
+
+test("delegated circle and project edits use the resolved target throughout", async () => {
+    const form = new FormData();
+    form.set("picture", picture());
+    form.set("description", "Updated description");
+    form.set("mission", "Updated mission");
+
+    for (const circleType of ["circle", "project"]) {
+        state.circle = { _id: circleType, circleType, did: "did:owner", handle: circleType };
+        const result = await updateCircleField(circleType.toUpperCase(), form);
+        assert.equal(result.success, true);
+        assert.equal(result.circle?._id, circleType);
+    }
+
+    const authorized = ["circle", "project"];
+    assert.deepEqual(state.authorizedCircleIds, authorized);
+    assert.deepEqual(state.uploads, authorized);
+    assert.deepEqual(state.cleanupOwners, authorized);
+    assert.deepEqual(state.revalidationOwners, authorized);
+    assert.deepEqual(state.circleReads, ["CIRCLE", "circle", "PROJECT", "project"]);
+    assert.deepEqual(
+        state.updates,
+        authorized.map((_id) => ({
+            _id,
+            description: "Updated description",
+            mission: "Updated mission",
+            picture: { url: `/storage/${_id}/picture.png` },
+        })),
+    );
+});
+
+test("permission denial and personal-profile ownership denial prevent all writes", async () => {
+    const form = new FormData();
+    form.set("picture", picture());
+    state.canEdit = false;
+    state.circle = { _id: "project", circleType: "project" };
+    const denied = await updateCircleField("project", form);
+    assert.equal(denied.success, false);
+    state.circle = undefined;
+    assert.deepEqual(await updateCircleField("missing", form), denied);
+
+    state.canEdit = true;
+    state.circle = { _id: "profile", circleType: "user", did: "did:someone-else" };
+    assert.equal((await updateCircleField("profile", form)).success, false);
+    assert.equal(await updateUser("profile", form), undefined);
+
+    assert.deepEqual(state.uploads, []);
+    assert.deepEqual(state.updates, []);
+    assert.deepEqual(state.cleanupOwners, []);
+    assert.deepEqual(state.revalidationOwners, []);
+});
+
+test("the sibling profile action accepts safe edits to the owned profile only", async () => {
+    state.circle = { _id: "profile", circleType: "user", did: "did:viewer", handle: "profile" };
+    const form = new FormData();
+    form.set("name", "  Updated Name  ");
+    form.set("picture", picture());
+
+    for (const field of ["isAdmin", "did", "metadata", "_id"]) {
+        form.set(field, "fixture");
+        assert.equal(await updateUser("PROFILE", form), undefined, field);
+        form.delete(field);
+    }
+    state.circle.circleType = "circle";
+    assert.equal(await updateUser("PROFILE", form), undefined);
+    assert.deepEqual(state.updates, []);
+    assert.deepEqual(state.uploads, []);
+    assert.deepEqual(state.cleanupOwners, []);
+    assert.deepEqual(state.revalidationOwners, []);
+
+    state.circle.circleType = "user";
+    assert.deepEqual(await updateUser("PROFILE", form), { did: "did:viewer" });
+    assert.deepEqual(state.updates, [
+        {
+            _id: "profile",
+            name: "Updated Name",
+            picture: { url: "/storage/profile/picture.png" },
+        },
+    ]);
+    assert.deepEqual(state.uploads, ["profile"]);
+    assert.deepEqual(state.cleanupOwners, ["profile"]);
+    assert.deepEqual(state.revalidationOwners, ["profile"]);
 });
 
 test("Secret Circles reject the ordinary follow flow without creating a request", async () => {

@@ -5,6 +5,8 @@ const packageJson = JSON.parse(fs.readFileSync("./package.json", "utf8"));
 const version = packageJson.version;
 const devSiteUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.CIRCLES_URL;
 const allowedDevOrigins = [];
+// Allow 64 KiB of multipart framing for the 10 MiB Circle picture limit.
+const middlewareBodySizeLimit = 10 * 1024 * 1024 + 64 * 1024;
 
 if (devSiteUrl) {
     try {
@@ -31,8 +33,10 @@ const nextConfig = {
     },
     env: {
         version,
+        MIDDLEWARE_BODY_SIZE_LIMIT: String(middlewareBodySizeLimit),
     },
     experimental: {
+        middlewareClientMaxBodySize: middlewareBodySizeLimit,
         serverActions: {
             bodySizeLimit: "50mb",
         },

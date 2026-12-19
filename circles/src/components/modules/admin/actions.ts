@@ -38,7 +38,12 @@ import {
 } from "@/lib/data/platform-broadcasts";
 import { buildUnverifiedUserUpdate, buildVerifiedUserSet } from "@/lib/auth/verification";
 import { activateUserAccount } from "@/lib/data/account-lifecycle";
-import { requireSuperAdmin } from "@/lib/auth/superadmin";
+import {
+    isPlatformAdminAccount,
+    isSuperAdminDid,
+    platformAdminAccountFilter,
+    requireSuperAdmin,
+} from "@/lib/auth/superadmin";
 import { changeCircleModerationStatus } from "@/lib/data/circle-lifecycle";
 import type { CircleModerationStatus } from "@/models/models";
 
@@ -65,8 +70,7 @@ export async function getEntitiesByType(type: "circle" | "user" | "project") {
     if (!userDid) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
-    let user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
 
@@ -110,6 +114,7 @@ export async function getEntitiesByType(type: "circle" | "user" | "project") {
         return entities.map((entity) => ({
             ...entity,
             _id: entity._id.toString(),
+            isAdmin: isPlatformAdminAccount(entity),
         }));
     } catch (error) {
         console.error(`Error fetching ${type}s:`, error);
@@ -124,8 +129,7 @@ export async function triggerReindexAction() {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -152,8 +156,7 @@ export async function deleteEntity(id: string) {
     if (!userDid) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
-    let user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
 
@@ -177,14 +180,13 @@ export async function getSuperAdmins() {
     if (!userDid) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
-    let user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
 
     try {
         const admins = await Circles.find(
-            { isAdmin: true, circleType: "user" },
+            platformAdminAccountFilter,
             {
                 projection: {
                     _id: 1,
@@ -214,15 +216,14 @@ export async function toggleUserVerification(userId: string, isVerified: boolean
     if (!userDid) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
-    let adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
 
     try {
         await Circles.updateOne(
             { _id: new ObjectId(userId) },
-            isVerified ? { $set: buildVerifiedUserSet(adminUser.did!) } : buildUnverifiedUserUpdate(),
+            isVerified ? { $set: buildVerifiedUserSet(userDid) } : buildUnverifiedUserUpdate(),
         );
 
         if (isVerified) {
@@ -257,13 +258,16 @@ export async function toggleSuperAdmin(userId: string, isAdmin: boolean) {
     if (!userDid) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
-    let user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
 
     try {
-        await Circles.updateOne({ _id: new ObjectId(userId) }, { $set: { isAdmin } });
+        if (typeof isAdmin !== "boolean") {
+            return { success: false, message: "Invalid super admin status." };
+        }
+        const result = await Circles.updateOne({ _id: new ObjectId(userId), circleType: "user" }, { $set: { isAdmin } });
+        if (!result.matchedCount) return { success: false, message: "User not found." };
         revalidatePath("/admin");
         return {
             success: true,
@@ -285,8 +289,7 @@ export async function saveGlobalServerSettings(data: GlobalServerSettingsFormDat
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -359,8 +362,7 @@ export async function getWelcomeSystemMessageTemplateAction() {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -414,8 +416,7 @@ export async function saveWelcomeSystemMessageTemplateAction(input: {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -462,8 +463,7 @@ export async function getPlatformBroadcastMessageAction() {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -494,8 +494,7 @@ export async function savePlatformBroadcastMessageAction(input: { body: string; 
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -534,8 +533,7 @@ export async function broadcastPlatformBroadcastMessageAction(body: string) {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -609,8 +607,7 @@ export async function getWelcomeBannerAction() {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -656,8 +653,7 @@ export async function saveWelcomeBannerAction(input: {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -714,8 +710,7 @@ export async function getPlatformBroadcastMessagesAction() {
     if (!userDid) {
         throw new Error("Unauthorized: You must be logged in.");
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission.");
     }
 
@@ -727,8 +722,7 @@ export async function createPlatformBroadcastMessageAction(body: string, active:
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -755,8 +749,7 @@ export async function previewPlatformBroadcastMessageToSelfAction(body: string) 
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -785,8 +778,7 @@ export async function updatePlatformBroadcastMessageAction(id: string, body: str
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -816,8 +808,7 @@ export async function deletePlatformBroadcastMessageAction(id: string) {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -844,8 +835,7 @@ export async function getPlatformStats() {
     if (!userDid) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
-    let user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized: You do not have permission to access this resource.");
     }
 
@@ -853,7 +843,7 @@ export async function getPlatformStats() {
         const circlesCount = await Circles.countDocuments({ circleType: "circle" });
         const usersCount = await Circles.countDocuments({ circleType: "user" });
         const projectsCount = await Circles.countDocuments({ circleType: "project" });
-        const adminsCount = await Circles.countDocuments({ isAdmin: true, circleType: "user" });
+        const adminsCount = await Circles.countDocuments(platformAdminAccountFilter);
 
         return {
             circles: circlesCount,
@@ -872,8 +862,7 @@ export async function getVerificationRequests() {
     if (!userDid) {
         throw new Error("Unauthorized");
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized");
     }
 
@@ -912,8 +901,7 @@ export async function approveVerificationRequest(id: string) {
     if (!userDid) {
         throw new Error("Unauthorized");
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized");
     }
 
@@ -923,10 +911,10 @@ export async function approveVerificationRequest(id: string) {
         throw new Error("Request not found");
     }
 
-    await Circles.updateOne({ did: request.userDid }, { $set: buildVerifiedUserSet(user.did!) });
+    await Circles.updateOne({ did: request.userDid }, { $set: buildVerifiedUserSet(userDid) });
     await verificationCollection.updateOne(
         { _id: new ObjectId(id) },
-        { $set: { status: "approved", reviewedAt: new Date(), reviewedBy: user.did } },
+        { $set: { status: "approved", reviewedAt: new Date(), reviewedBy: userDid } },
     );
 
     const userToNotify = await getUserPrivate(request.userDid);
@@ -942,8 +930,7 @@ export async function rejectVerificationRequest(id: string) {
     if (!userDid) {
         throw new Error("Unauthorized");
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         throw new Error("Unauthorized");
     }
 
@@ -955,7 +942,7 @@ export async function rejectVerificationRequest(id: string) {
 
     await verificationCollection.updateOne(
         { _id: new ObjectId(id) },
-        { $set: { status: "rejected", reviewedAt: new Date(), reviewedBy: user.did } },
+        { $set: { status: "rejected", reviewedAt: new Date(), reviewedBy: userDid } },
     );
 
     const userToNotify = await getUserPrivate(request.userDid);
@@ -969,20 +956,23 @@ export async function rejectVerificationRequest(id: string) {
 export async function getCircleByIdAction(id: string) {
     const userDid = await getAuthenticatedUserDid();
     if (!userDid) throw new Error("Unauthorized");
-    const user = await getUserPrivate(userDid);
-    if (!user?.isAdmin) throw new Error("Unauthorized");
+    if (!(await isSuperAdminDid(userDid))) throw new Error("Unauthorized");
     return await getCircleById(id);
 }
 
 export async function getUserByDidAction(did: string) {
+    await requireSuperAdmin();
     return await getUserByDid(did);
 }
 
 export async function toggleManualMembership(userId: string, manualMember: boolean) {
     try {
-        const users = await db.collection("circles");
-        const result = await users.updateOne(
-            { _id: new ObjectId(userId) },
+        await requireSuperAdmin();
+        if (typeof manualMember !== "boolean") {
+            return { success: false, message: "Invalid membership status." };
+        }
+        const result = await Circles.updateOne(
+            { _id: new ObjectId(userId), circleType: "user" },
             { $set: { manualMember, isMember: manualMember } },
         );
 
@@ -1004,8 +994,7 @@ export async function syncAllDonorboxSubscriptions() {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const user = await getUserPrivate(userDid);
-    if (!user.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -1108,8 +1097,7 @@ export async function triggerCronEmailReminder() {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -1161,8 +1149,7 @@ export async function sendReminderEmailForHandle(handle: string) {
     if (!userDid) {
         return { success: false, message: "Unauthorized: You must be logged in." };
     }
-    const adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) {
+    if (!(await isSuperAdminDid(userDid))) {
         return { success: false, message: "Unauthorized: You do not have permission." };
     }
 
@@ -1299,11 +1286,10 @@ export async function refreshSubscriptionStatus(userId: string) {
 export async function verifyAccount(userId: string) {
     const userDid = await getAuthenticatedUserDid();
     if (!userDid) return { success: false, message: "Unauthorized" };
-    const adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) return { success: false, message: "Unauthorized" };
+    if (!(await isSuperAdminDid(userDid))) return { success: false, message: "Unauthorized" };
 
     try {
-        const { foundingNumber } = await activateUserAccount(userId, adminUser.did!);
+        const { foundingNumber } = await activateUserAccount(userId, userDid);
 
         const target = (await Circles.findOne({
             _id: new ObjectId(userId),
@@ -1330,8 +1316,7 @@ export async function verifyAccount(userId: string) {
 export async function rejectAccount(userId: string) {
     const userDid = await getAuthenticatedUserDid();
     if (!userDid) return { success: false, message: "Unauthorized" };
-    const adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) return { success: false, message: "Unauthorized" };
+    if (!(await isSuperAdminDid(userDid))) return { success: false, message: "Unauthorized" };
 
     try {
         await Circles.updateOne(
@@ -1351,8 +1336,7 @@ export async function rejectAccount(userId: string) {
 export async function grantFoundingMember(userId: string) {
     const userDid = await getAuthenticatedUserDid();
     if (!userDid) return { success: false, message: "Unauthorized" };
-    const adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) return { success: false, message: "Unauthorized" };
+    if (!(await isSuperAdminDid(userDid))) return { success: false, message: "Unauthorized" };
 
     try {
         const { getPlatformSettings } = await import("@/lib/data/platform-settings");
@@ -1401,8 +1385,7 @@ export async function grantFoundingMember(userId: string) {
 export async function revokeFoundingMember(userId: string) {
     const userDid = await getAuthenticatedUserDid();
     if (!userDid) return { success: false, message: "Unauthorized" };
-    const adminUser = await getUserPrivate(userDid);
-    if (!adminUser.isAdmin) return { success: false, message: "Unauthorized" };
+    if (!(await isSuperAdminDid(userDid))) return { success: false, message: "Unauthorized" };
 
     try {
         // Preserve foundingMemberNumber — permanent monotonic ID, never reused.

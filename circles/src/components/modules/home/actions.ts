@@ -16,7 +16,7 @@ import {
 import { DETACH_ADMIN_CHANGE_BLOCK_MESSAGE, getPendingDetachCircleRequest } from "@/lib/data/circle-detach";
 import { getAuthenticatedUserDid, getAuthorizedMembers, isAuthorized } from "@/lib/auth/auth";
 import { features } from "@/lib/data/constants";
-import { saveFile } from "@/lib/data/storage";
+import { prepareCirclePicture } from "@/lib/data/circle-picture";
 import {
     cleanupCircleOwnedMedia,
     collectReplacedCircleMedia,
@@ -340,34 +340,105 @@ export const unpinCircleAction = async (circleId: string): Promise<PinStateDto |
     }
 };
 
+type CircleFieldEdit = {
+    fields: Pick<Circle, "name" | "description" | "mission">;
+    picture?: File;
+};
+
+function parseCircleFieldEdit(formData: FormData, isPersonalProfile: boolean): CircleFieldEdit | string {
+    if (!(formData instanceof FormData)) return "Invalid circle settings form.";
+
+    const edit: CircleFieldEdit = { fields: {} };
+    const seen = new Set<string>();
+    for (const [key, value] of formData.entries()) {
+        if (seen.has(key)) return "Submit each editable field only once.";
+        seen.add(key);
+
+        switch (key) {
+            case "name":
+                if (isPersonalProfile) {
+                    const validation = validatePersonalProfileDisplayName(value);
+                    if (!validation.valid) return validation.message;
+                    edit.fields.name = validation.name;
+                    break;
+                }
+                if (typeof value !== "string") return "Invalid circle name.";
+                edit.fields.name = value;
+                break;
+            case "description":
+            case "mission":
+                if (typeof value !== "string") return "Invalid circle text.";
+                edit.fields[key] = value;
+                break;
+            case "picture":
+                if (!(value instanceof File)) return "Select an image file for the picture.";
+                edit.picture = value;
+                break;
+            default:
+                return "This circle field cannot be edited here.";
+        }
+    }
+    return seen.size ? edit : "Submit at least one editable field.";
+}
+
+async function persistCircleFieldEdit(ownerCircle: Circle, ownerId: string, userDid: string, edit: CircleFieldEdit) {
+    const updateData: Partial<Circle> = { ...edit.fields, _id: ownerId };
+    if (edit.picture) {
+        const picture = await prepareCirclePicture(edit.picture);
+        updateData.picture = await saveCircleOwnedFile({
+            actorDid: userDid,
+            ownerCircle,
+            file: picture,
+            fileName: "picture",
+            overwrite: true,
+            resourceType: "circle",
+        });
+    }
+
+    const cleanup = await persistCircleThenCleanupMedia(
+        () => updateCircle(updateData, userDid),
+        updateData.picture ? collectReplacedCircleMedia(ownerCircle.picture, updateData.picture) : [],
+        ownerId,
+        undefined,
+        updateData.picture ? [updateData.picture.url] : [],
+        async (urls, expectedCircleId) => {
+            if (!urls.length) return { status: "not-needed" };
+            try {
+                const persisted = await getCircleById(expectedCircleId);
+                const persistedWithCover = persisted as (Circle & { cover?: { url?: string } }) | undefined;
+                const referencedUrls = new Set([
+                    typeof persistedWithCover?.picture === "string"
+                        ? persistedWithCover.picture
+                        : persistedWithCover?.picture?.url,
+                    persistedWithCover?.cover?.url,
+                    ...(persistedWithCover?.images?.map((media) => media.fileInfo.url) ?? []),
+                ]);
+                return cleanupCircleOwnedMedia(urls.filter((url) => !referencedUrls.has(url)), expectedCircleId);
+            } catch (error) {
+                return { status: "failed", error };
+            }
+        },
+    );
+
+    if (updateData.picture) revalidatePath(updateData.picture.url);
+    revalidatePath(await getCirclePath(ownerCircle));
+    return cleanup;
+}
+
 export const updateUser = async (userId: string, formData: FormData): Promise<AuthenticatedClientUser | undefined> => {
     try {
+        if (typeof userId !== "string" || !userId) return undefined;
         const owner = await getOwnedUserUpdateBoundary(userId, { getAuthenticatedUserDid, getUserById });
         if (!owner) return undefined;
         const { authenticatedDid: userDid, currentUser } = owner;
+        const ownerId = currentUser._id?.toString();
+        if (currentUser.circleType !== "user" || !ownerId) return undefined;
 
-        let updateData: Partial<Circle> = { _id: userId };
+        const edit = parseCircleFieldEdit(formData, true);
+        if (typeof edit === "string") return undefined;
 
-        for (const [key, value] of formData.entries() as any) {
-            if (key === "picture" || key === "cover") {
-                let fileInfo = await saveFile(value, key, userId, true);
-                updateData[key as keyof Circle] = fileInfo;
-                revalidatePath(fileInfo.url);
-            } else if (key === "location") {
-                try {
-                    updateData[key as keyof Circle] = JSON.parse(value as string);
-                } catch (e) {
-                    console.error("Failed to parse location data", e);
-                }
-            } else {
-                updateData[key as keyof Circle] = value as string;
-            }
-        }
-
-        await updateCircle(updateData, userDid);
-        revalidatePath(`/circles/${currentUser.handle}`);
-        const updatedUser = await getUserPrivate(userDid);
-        return toAuthenticatedClientUser(updatedUser);
+        await persistCircleFieldEdit(currentUser, ownerId, userDid, edit);
+        return toAuthenticatedClientUser(await getUserPrivate(userDid));
     } catch (error) {
         console.error("Failed to update user", error);
         return undefined;
@@ -381,100 +452,21 @@ export const updateCircleField = async (circleId: string, formData: FormData): P
     }
 
     try {
-        let authorized = await isAuthorized(userDid, circleId, features.settings.edit_about);
-        if (!authorized) {
+        if (typeof circleId !== "string" || !circleId) return { success: false, message: "Circle not found" };
+        const ownerCircle = await getCircleById(circleId);
+        const ownerId = ownerCircle?._id?.toString();
+        if (!ownerId || !(await isAuthorized(userDid, ownerId, features.settings.edit_about))) {
             return { success: false, message: "You are not authorized to edit circle settings" };
         }
-
-        const ownerCircle = await getCircleById(circleId);
-        if (!ownerCircle) return { success: false, message: "Circle not found" };
         if (ownerCircle.circleType === "user" && ownerCircle.did !== userDid) {
             return { success: false, message: "You are not authorized to edit this profile." };
         }
 
-        const personalNameEntries = formData.getAll("name");
-        let validatedPersonalName: string | undefined;
-        if (ownerCircle.circleType === "user" && personalNameEntries.length > 0) {
-            if (personalNameEntries.length !== 1) {
-                return { success: false, message: "Submit one display name at a time." };
-            }
-            const validation = validatePersonalProfileDisplayName(personalNameEntries[0]);
-            if (!validation.valid) {
-                return { success: false, message: validation.message };
-            }
-            validatedPersonalName = validation.name;
-        }
+        const edit = parseCircleFieldEdit(formData, ownerCircle.circleType === "user");
+        if (typeof edit === "string") return { success: false, message: edit };
 
-        let updateData: Partial<Circle> = { _id: circleId };
-        const newlyUploadedMediaUrls: string[] = [];
-
-        for (const [key, value] of formData.entries() as any) {
-            if (key === "picture" || key === "cover") {
-                let fileInfo = await saveCircleOwnedFile({
-                    actorDid: userDid,
-                    ownerCircle,
-                    file: value,
-                    fileName: key,
-                    overwrite: true,
-                    resourceType: "circle",
-                });
-                updateData[key as keyof Circle] = fileInfo;
-                newlyUploadedMediaUrls.push(fileInfo.url);
-                revalidatePath(fileInfo.url);
-            } else if (key === "location") {
-                try {
-                    updateData[key as keyof Circle] = JSON.parse(value as string);
-                } catch (e) {
-                    console.error("Failed to parse location data", e);
-                }
-            } else {
-                if (key === "name" && ownerCircle.circleType === "user") continue;
-                updateData[key as keyof Circle] = value as string;
-            }
-        }
-
-        if (validatedPersonalName !== undefined) {
-            updateData.name = validatedPersonalName;
-        }
-
-        const circleWithCover = ownerCircle as Circle & { cover?: { url?: string } };
-        const updateWithCover = updateData as Partial<Circle> & { cover?: { url?: string } };
-        const replacedSingularMedia = (["picture", "cover"] as const).flatMap((key) =>
-            Object.hasOwn(updateWithCover, key)
-                ? collectReplacedCircleMedia(circleWithCover[key], updateWithCover[key])
-                : [],
-        );
-        const cleanup = await persistCircleThenCleanupMedia(
-            () => updateCircle(updateData, userDid),
-            replacedSingularMedia,
-            ownerCircle._id!.toString(),
-            undefined,
-            newlyUploadedMediaUrls,
-            async (urls, expectedCircleId) => {
-                try {
-                    const persisted = await getCircleById(expectedCircleId);
-                    const persistedWithCover = persisted as (Circle & { cover?: { url?: string } }) | undefined;
-                    const referencedUrls = new Set(
-                        [
-                            typeof persistedWithCover?.picture === "string"
-                                ? persistedWithCover.picture
-                                : persistedWithCover?.picture?.url,
-                            persistedWithCover?.cover?.url,
-                            ...(persistedWithCover?.images?.map((media) => media.fileInfo.url) ?? []),
-                        ].filter((url): url is string => Boolean(url)),
-                    );
-                    return cleanupCircleOwnedMedia(
-                        urls.filter((url) => !referencedUrls.has(url)),
-                        expectedCircleId,
-                    );
-                } catch (error) {
-                    return { status: "failed", error };
-                }
-            },
-        );
-        let circlePath = await getCirclePath({ _id: circleId } as Circle);
-        revalidatePath(circlePath);
-        let circle = await getCircleById(circleId);
+        const cleanup = await persistCircleFieldEdit(ownerCircle, ownerId, userDid, edit);
+        const circle = await getCircleById(ownerId);
 
         return {
             success: true,

@@ -45,10 +45,11 @@ export async function GET(
         return new NextResponse(Readable.toWeb(stored.stream as Readable) as ReadableStream, {
             headers: {
                 "Cache-Control": "private, no-store",
-                "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(
+                "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(
                     verificationAttachmentDisplayName(attachment.originalName),
                 )}`,
-                "Content-Type": stored.contentType,
+                "Content-Type": "application/octet-stream",
+                "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'",
                 "X-Content-Type-Options": "nosniff",
             },
         });

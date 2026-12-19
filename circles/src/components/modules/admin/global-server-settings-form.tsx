@@ -75,7 +75,13 @@ export function GlobalServerSettingsForm({
 
     return (
         <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="formatted space-y-6" style={{ maxWidth }}>
+            <form
+                method="post"
+                action="/admin"
+                onSubmit={form.handleSubmit(onSubmit)}
+                className="formatted space-y-6"
+                style={{ maxWidth }}
+            >
                 {/* Server Info Card */}
                 <Card>
                     <CardHeader>
