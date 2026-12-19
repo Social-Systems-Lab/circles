@@ -11,6 +11,8 @@ bun.lockb
 
 # Local environment
 .env
+meeting.keys
+.env.staging
 .env.local
 .env.development
 .env.production

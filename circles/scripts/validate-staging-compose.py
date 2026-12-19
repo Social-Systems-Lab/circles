@@ -48,6 +48,46 @@ def validate(
         errors.append(f"default services are {sorted(default_services)!r}")
 
     services = all_config.get("services", {})
+    meeting_services = {"meeting-rtc", "meeting-gateway"}
+    meetings = default_services.get("circles", {}).get("environment", {})
+    enabled = meetings.get("KAMOONI_MEETINGS_ENABLED") == "true"
+    has_profile = bool(set(services) & meeting_services)
+    if enabled and not has_profile:
+        errors.append("meetings enabled without the meetings profile")
+    if has_profile:
+        rtc = services.get("meeting-rtc", {})
+        gateway = services.get("meeting-gateway", {})
+        ports = [(str(p.get("published")), p.get("target"), p.get("protocol")) for p in rtc.get("ports", [])]
+        if sorted(ports, key=str) != [("7881", 7881, "tcp"), ("7882", 7882, "udp")]:
+            errors.append("only the two fixed media ports may be published")
+        if rtc.get("command") != ["--config", "/etc/livekit.yaml"] or rtc.get("entrypoint"):
+            errors.append("unexpected LiveKit startup command")
+        if gateway.get("command") or gateway.get("entrypoint") or gateway.get("cap_drop") != ["ALL"]:
+            errors.append("unexpected meeting gateway override")
+        if set(rtc.get("networks", {})) != {"meeting_media"} or rtc.get("environment"):
+            errors.append("meeting-rtc network or environment is unsafe")
+        if set(gateway.get("networks", {})) != {"webnet", "meeting_media"}:
+            errors.append("meeting gateway network mismatch")
+        gw_env = gateway.get("environment", {})
+        if set(gw_env) != {"KAMOONI_MEETINGS_ENABLED", "KAMOONI_MEETING_BRIDGE"} or any(
+            gw_env.get(key) != meetings.get(key) for key in gw_env
+        ):
+            errors.append("gateway must receive only the matching meeting settings")
+        if enabled and not re.fullmatch(r"[a-f0-9]{64}", gw_env.get("KAMOONI_MEETING_BRIDGE") or ""):
+            errors.append("missing bridge secret")
+        for name, service in (("meeting-rtc", rtc), ("meeting-gateway", gateway)):
+            if service.get("profiles") != ["meetings"] or not service.get("read_only") or service.get("privileged"):
+                errors.append(f"{name} must be a read-only optional service")
+            expected = {"/run/secrets/meeting.keys": "meeting.keys"}
+            if name == "meeting-rtc":
+                expected["/etc/livekit.yaml"] = "livekit.staging.yaml"
+            mounts = service.get("volumes", [])
+            if len(mounts) != len(expected) or any(
+                v.get("type") != "bind" or not v.get("read_only") or v.get("target") not in expected or
+                not str(v.get("source", "")).replace(chr(92), "/").endswith("/" + expected[v["target"]])
+                for v in mounts
+            ):
+                errors.append(f"{name} has unexpected file mounts")
     expected_all = expected_default | {
         "qdrant",
         "cron",
@@ -57,6 +97,8 @@ def validate(
         "postgres",
         "synapse",
     }
+    if has_profile:
+        expected_all.update(meeting_services)
     if set(services) != expected_all:
         errors.append(f"all services are {sorted(services)!r}")
     profiles = {
@@ -73,7 +115,9 @@ def validate(
             errors.append(f"{service} lacks profile {profile}")
 
     for service, definition in services.items():
-        if service not in {"nginx", "mailpit_ui_proxy"} and definition.get("ports"):
+        if service not in {"circles", "meeting-gateway"} and definition.get("environment", {}).get("KAMOONI_MEETING_BRIDGE"):
+            errors.append(f"{service} must not receive the meeting credential")
+        if service not in {"nginx", "mailpit_ui_proxy", "meeting-rtc"} and definition.get("ports"):
             errors.append(f"{service} publishes host ports")
     nginx_ports = sorted(
         (int(port["published"]), int(port["target"])) for port in services.get("nginx", {}).get("ports", [])
@@ -203,6 +247,10 @@ def validate(
         errors.append("NGINX is attached to an unexpected network")
     networks = all_config.get("networks", {})
     expected_networks = {"webnet", "mailpit_internal", "mailpit_ui_loopback"}
+    if has_profile:
+        expected_networks.add("meeting_media")
+        if networks.get("meeting_media", {}).get("external"):
+            errors.append("meeting media network must belong to this staging project")
     if set(networks) != expected_networks:
         errors.append(f"staging networks are {sorted(networks)!r}")
     if networks.get("mailpit_internal", {}).get("internal") is not True:

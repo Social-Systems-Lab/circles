@@ -16,6 +16,8 @@ services:
             HOSTNAME: "0.0.0.0"
             PORT: "3000"
             NODE_ENV: production
+            KAMOONI_MEETINGS_ENABLED: ${KAMOONI_MEETINGS_ENABLED:-false}
+            KAMOONI_MEETING_BRIDGE: ${KAMOONI_MEETING_BRIDGE:-}
             CIRCLES_URL: https://staging.kamooni.org
             NEXT_PUBLIC_APP_URL: https://staging.kamooni.org
             NEXT_PUBLIC_SITE_URL: https://staging.kamooni.org
@@ -67,6 +69,45 @@ services:
             - mailpit_internal
         restart: unless-stopped
 
+    meeting-gateway:
+        profiles: ["meetings"]
+        build:
+            context: ${STAGING_TARGET_APP_DIR:?}/scripts/livekit-local
+            dockerfile: Dockerfile
+        image: kamooni-staging-meetings:${STAGING_IMAGE_TAG:?}
+        environment:
+            KAMOONI_MEETINGS_ENABLED: ${KAMOONI_MEETINGS_ENABLED:-false}
+            KAMOONI_MEETING_BRIDGE: ${KAMOONI_MEETING_BRIDGE:-}
+        networks: [webnet, meeting_media]
+        volumes:
+            - ${STAGING_INFRA_APP_DIR:?}/meeting.keys:/run/secrets/meeting.keys:ro
+        depends_on: [meeting-rtc]
+        init: true
+        read_only: true
+        cap_drop: [ALL]
+        security_opt: ["no-new-privileges:true"]
+        restart: unless-stopped
+        healthcheck:
+            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+
+    meeting-rtc:
+        profiles: ["meetings"]
+        image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+        command: ["--config", "/etc/livekit.yaml"]
+        volumes:
+            - ${STAGING_INFRA_APP_DIR:?}/meeting.keys:/run/secrets/meeting.keys:ro
+            - ${STAGING_INFRA_APP_DIR:?}/livekit.staging.yaml:/etc/livekit.yaml:ro
+        ports:
+            - "7881:7881/tcp"
+            - "7882:7882/udp"
+        networks: [meeting_media]
+        read_only: true
+        security_opt: ["no-new-privileges:true"]
+        restart: unless-stopped
+
     mailpit:
         image: axllent/mailpit:v1.33.0
         environment:
@@ -113,6 +154,8 @@ services:
     db:
         env_file: !override
             - ${STAGING_INFRA_APP_DIR}/.env.staging
+        environment:
+            KAMOONI_MEETING_BRIDGE: ""
         ports: !override []
         expose:
             - "27017"
@@ -121,6 +164,8 @@ services:
     minio:
         env_file: !override
             - ${STAGING_INFRA_APP_DIR}/.env.staging
+        environment:
+            KAMOONI_MEETING_BRIDGE: ""
         ports: !override []
         expose:
             - "9000"
@@ -129,6 +174,8 @@ services:
     nginx:
         env_file: !override
             - ${STAGING_INFRA_APP_DIR}/.env.staging
+        environment:
+            KAMOONI_MEETING_BRIDGE: ""
         volumes: !override
             - ${STAGING_INFRA_APP_DIR}/nginx/nginx.staging.conf:/etc/nginx/nginx.conf:ro
             - /etc/letsencrypt:/etc/letsencrypt:ro
@@ -147,6 +194,8 @@ services:
         profiles: ["cron"]
         env_file: !override
             - ${STAGING_INFRA_APP_DIR}/.env.staging
+        environment:
+            KAMOONI_MEETING_BRIDGE: ""
 
     watchtower:
         profiles: ["watchtower"]
@@ -163,11 +212,15 @@ services:
         profiles: ["matrix"]
         env_file: !override
             - ${STAGING_INFRA_APP_DIR}/.env.staging
+        environment:
+            KAMOONI_MEETING_BRIDGE: ""
 
     synapse:
         profiles: ["matrix"]
         env_file: !override
             - ${STAGING_INFRA_APP_DIR}/.env.staging
+        environment:
+            KAMOONI_MEETING_BRIDGE: ""
         ports: !override []
 
 volumes: !override
@@ -181,6 +234,7 @@ volumes: !override
 
 networks:
     webnet:
+    meeting_media:
     mailpit_internal:
         internal: true
     mailpit_ui_loopback:

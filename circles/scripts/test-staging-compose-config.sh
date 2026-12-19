@@ -22,6 +22,7 @@ from pathlib import Path
 
 path = Path(sys.argv[1])
 values = {
+    "KAMOONI_MEETING_BRIDGE": secrets.token_hex(32),
     "MONGO_ROOT_USERNAME": secrets.token_hex(8),
     "MONGO_ROOT_PASSWORD": secrets.token_hex(32),
     "MINIO_ROOT_USERNAME": secrets.token_hex(8),
@@ -55,20 +56,21 @@ chmod 600 "$TEMP_DIR/.env.staging.activation"
 python3 "$APP_DIR/scripts/validate-staging-environment.py" env-file "$TEMP_DIR/.env.staging"
 
 export STAGING_INFRA_APP_DIR="$TEMP_DIR"
-export STAGING_TARGET_APP_DIR="$APP_DIR"
+# Optionally render the actual app checkout against this infrastructure branch.
+export STAGING_TARGET_APP_DIR="${1:-$APP_DIR}"
 export STAGING_IMAGE_TAG=compose-validation
 export GIT_SHA=compose-validation
 export BUILD_TIME=compose-validation
 export KAMOONI_STAGING_ACTIVATION_CONFIRM=AUTHORIZED_STAGING_ONBOARDING_CONTROL
 
-docker compose --project-name kamooni_staging --project-directory "$APP_DIR" \
+docker compose --project-name kamooni_staging --project-directory "$STAGING_TARGET_APP_DIR" \
     --env-file "$TEMP_DIR/.env.staging" \
-    -f "$APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
+    -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
     config --format json >"$TEMP_DIR/default.json"
 
-docker compose --project-name kamooni_staging --project-directory "$APP_DIR" \
+docker compose --project-name kamooni_staging --project-directory "$STAGING_TARGET_APP_DIR" \
     --env-file "$TEMP_DIR/.env.staging" \
-    -f "$APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
+    -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
     --profile "*" config --format json >"$TEMP_DIR/all.json"
 
 python3 "$APP_DIR/scripts/validate-staging-environment.py" compose-json "$TEMP_DIR/default.json"
@@ -76,15 +78,15 @@ python3 "$APP_DIR/scripts/validate-staging-compose.py" \
     "$TEMP_DIR/default.json" "$TEMP_DIR/all.json" kamooni_staging \
     "$TEMP_DIR/nginx/nginx.staging.conf" "$TEMP_DIR/nginx/mailpit-ui.staging.conf"
 
-docker compose --project-name kamooni_staging --project-directory "$APP_DIR" \
+docker compose --project-name kamooni_staging --project-directory "$STAGING_TARGET_APP_DIR" \
     --env-file "$TEMP_DIR/.env.staging" --env-file "$TEMP_DIR/.env.staging.activation" \
-    -f "$APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
+    -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
     -f "$TEMP_DIR/docker-compose.staging-activation.yml" \
     config --format json >"$TEMP_DIR/activation.json"
 
-docker compose --project-name kamooni_staging --project-directory "$APP_DIR" \
+docker compose --project-name kamooni_staging --project-directory "$STAGING_TARGET_APP_DIR" \
     --env-file "$TEMP_DIR/.env.staging" --env-file "$TEMP_DIR/.env.staging.activation" \
-    -f "$APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
+    -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$TEMP_DIR/docker-compose.staging.yml" \
     -f "$TEMP_DIR/docker-compose.staging-activation.yml" \
     --profile "*" config --format json >"$TEMP_DIR/activation-all.json"
 
@@ -94,8 +96,8 @@ python3 "$APP_DIR/scripts/validate-staging-compose.py" \
     "$TEMP_DIR/activation.json" "$TEMP_DIR/activation-all.json" kamooni_staging \
     "$TEMP_DIR/nginx/nginx.staging.conf" "$TEMP_DIR/nginx/mailpit-ui.staging.conf" activation
 
-docker compose --project-name kamooni_staging --project-directory "$APP_DIR" \
-    --env-file "$TEMP_DIR/.env.staging" -f "$APP_DIR/docker-compose.yml" \
+docker compose --project-name kamooni_staging --project-directory "$STAGING_TARGET_APP_DIR" \
+    --env-file "$TEMP_DIR/.env.staging" -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" \
     -f "$TEMP_DIR/docker-compose.staging.yml" -f "$TEMP_DIR/docker-compose.staging-ops.yml" \
     --profile onboarding-ops config --format json >"$TEMP_DIR/ops.json"
 
@@ -111,4 +113,48 @@ assert set(service.get("networks", {})) == {"webnet"}
 mounts = service.get("volumes", [])
 assert len(mounts) == 1 and mounts[0]["source"] == "circles_users" and mounts[0]["target"] == "/circles/users" and mounts[0]["read_only"] is True
 assert "REGISTRATION_ROUTING_OPERATOR_TOKEN" not in service.get("environment", {})
+assert not service.get("environment", {}).get("KAMOONI_MEETING_BRIDGE")
+PY
+
+# Test the real profile with throwaway credentials, without starting or binding services.
+python3 -B - "$TEMP_DIR" "$APP_DIR" <<'PY'
+import importlib.util
+import json
+import secrets
+import sys
+from pathlib import Path
+
+root, app = map(Path, sys.argv[1:])
+cfg = json.loads((root / "default.json").read_text())
+all_cfg = json.loads((root / "all.json").read_text())
+loader = importlib.util.spec_from_file_location("check", app / "scripts/validate-staging-compose.py")
+module = importlib.util.module_from_spec(loader)
+loader.loader.exec_module(module)
+def errors():
+    return module.validate(cfg, all_cfg, "kamooni_staging",
+        (root / "nginx/nginx.staging.conf").read_text(), (root / "nginx/mailpit-ui.staging.conf").read_text())
+assert "meeting-rtc" not in cfg["services"] and "meeting-gateway" not in cfg["services"]
+gateway = all_cfg["services"]["meeting-gateway"]
+rtc = all_cfg["services"]["meeting-rtc"]
+secret = secrets.token_hex(32)
+for service in (cfg["services"]["circles"], all_cfg["services"]["circles"], gateway):
+    service["environment"].update(KAMOONI_MEETINGS_ENABLED="true", KAMOONI_MEETING_BRIDGE=secret)
+assert not errors(), errors()
+gateway["environment"]["KAMOONI_MEETING_BRIDGE"] = secrets.token_hex(32)
+assert errors()
+gateway["environment"]["KAMOONI_MEETING_BRIDGE"] = secret
+all_cfg["services"]["nginx"]["environment"]["KAMOONI_MEETING_BRIDGE"] = secret
+assert errors()
+all_cfg["services"]["nginx"]["environment"]["KAMOONI_MEETING_BRIDGE"] = ""
+assert not errors()
+rtc["ports"].append({"published":"7880","protocol":"tcp","target":7880})
+assert errors()
+rtc["ports"].pop()
+rtc["volumes"][0]["read_only"] = False
+assert errors()
+rtc["volumes"][0]["read_only"] = True
+assert not errors()
+gateway["ports"] = [{"published":"8080","protocol":"tcp","target":8080}]
+assert errors()
+print("Meeting profile checks passed.")
 PY

@@ -128,12 +128,36 @@ if [[ ! -f /etc/letsencrypt/live/staging.kamooni.org/fullchain.pem || ! -f /etc/
     exit 1
 fi
 
+meetings="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["services"]["circles"]["environment"].get("KAMOONI_MEETINGS_ENABLED","false"))' "$RENDERED_CONFIG")"
+if [[ "$meetings" == true ]]; then
+    [[ -f "$STAGING_TARGET_APP_DIR/scripts/livekit-local/Dockerfile" && -f "$STAGING_INFRA_APP_DIR/livekit.staging.yaml" ]] ||
+        { echo "Target lacks meeting gateway or media configuration." >&2; exit 1; }
+    python3 - "$STAGING_INFRA_APP_DIR/meeting.keys" "$RENDERED_CONFIG" <<'PY'
+import json, os, re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+if not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_uid != 1000:
+    sys.exit("Staging meeting.keys must be a private regular file owned by UID 1000.")
+key = re.fullmatch(r"kamooni-stage: ([a-f0-9]{64})\n?", path.read_text())
+if not key or key[1] in json.load(open(sys.argv[2]))["services"]["circles"]["environment"].values():
+    sys.exit("Invalid or reused LiveKit credential.")
+PY
+    compose --profile meetings build meeting-gateway
+fi
 echo "Building exact target $DEPLOY_SHA as kamooni-staging-circles:$STAGING_IMAGE_TAG..."
 compose build circles
 echo "Building the private registration operator image from exact target $DEPLOY_SHA..."
 ops_compose --profile onboarding-ops build registration_ops
 echo "Stopping staging writers and proxy before readiness and migration checks..."
+running_gateway="$(compose --profile meetings ps -q meeting-gateway)" ||
+    { echo "Cannot confirm the meeting gateway state. Deployment cancelled." >&2; exit 1; }
+if [[ -n "$running_gateway" ]]; then
+    compose --profile meetings exec -T meeting-gateway node -e '
+        fetch("http://127.0.0.1:8080/idle").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+    ' || { echo "Active meeting or unknown state. Retry after all calls have ended." >&2; exit 1; }
+fi
 compose stop circles nginx
+compose --profile meetings stop meeting-gateway meeting-rtc
 echo "Starting staging Mongo, MinIO, and the internal Mailpit sink..."
 compose up -d db minio mailpit
 
@@ -170,6 +194,7 @@ fail_public_services() {
     echo "Error: $1. Stopping unverified staging nginx, Mailpit UI proxy, and circles; db, minio, and all volumes are preserved." >&2
     local stop_failed=false
     compose stop nginx || stop_failed=true
+    compose --profile meetings stop meeting-gateway meeting-rtc || stop_failed=true
     compose stop mailpit_ui_proxy || stop_failed=true
     compose stop circles || stop_failed=true
     if [[ "$stop_failed" == true ]] || [[ -n "$(compose ps --status running -q nginx mailpit_ui_proxy circles 2>/dev/null || true)" ]]; then
@@ -215,6 +240,10 @@ done
 [[ "$app_ready" == true ]] || fail_public_services "circles did not serve the exact target on its NGINX-shared network"
 
 compose up -d --no-deps db minio mailpit mailpit_ui_proxy || fail_public_services "supporting services startup failed"
+if [[ "$meetings" == true ]]; then
+    compose --profile meetings up -d --wait --wait-timeout 90 meeting-rtc meeting-gateway ||
+        fail_public_services "LiveKit or gateway readiness failed"
+fi
 compose up -d --no-deps --force-recreate nginx || fail_public_services "NGINX startup failed"
 VERSION_URL="https://staging.kamooni.org/api/version"
 VERSION_OUTPUT=""

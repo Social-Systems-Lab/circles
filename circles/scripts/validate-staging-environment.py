@@ -126,7 +126,14 @@ def validate(values: dict[str, str], *, require_forced_empty: bool = False) -> N
         elif PLACEHOLDER.search(value):
             errors.append(f"{key} contains placeholder text")
 
-    for key in SECRET_KEYS:
+    meetings = values.get("KAMOONI_MEETINGS_ENABLED", "false")
+    if meetings not in {"true", "false"}:
+        errors.append("KAMOONI_MEETINGS_ENABLED must be true or false")
+    bridge = values.get("KAMOONI_MEETING_BRIDGE", "")
+    if meetings == "true" and not re.fullmatch(r"[a-f0-9]{64}", bridge):
+        errors.append("meetings require a dedicated 64-character lowercase hex bridge secret")
+    secret_keys = (*SECRET_KEYS, "KAMOONI_MEETING_BRIDGE") if bridge else SECRET_KEYS
+    for key in secret_keys:
         value = values.get(key, "")
         if value and not GENERATED_SECRET.fullmatch(value):
             errors.append(f"{key} must be exactly 64 hexadecimal characters")
@@ -139,7 +146,7 @@ def validate(values: dict[str, str], *, require_forced_empty: bool = False) -> N
             errors.append(f"{key} must be at least 12 characters")
 
     seen: dict[str, str] = {}
-    for key in SECRET_KEYS:
+    for key in secret_keys:
         value = values.get(key, "")
         if not value:
             continue

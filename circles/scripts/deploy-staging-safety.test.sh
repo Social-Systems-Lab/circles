@@ -19,6 +19,12 @@ assert_contains "$DEPLOY" 'APP_WEBNET_IP="$(docker inspect --format'
 assert_contains "$DEPLOY" 'circles did not serve the exact target on its NGINX-shared network'
 assert_contains "$DEPLOY" 'compose up -d --no-deps db minio mailpit mailpit_ui_proxy'
 assert_contains "$DEPLOY" 'compose up -d --no-deps --force-recreate nginx'
+assert_contains "$DEPLOY" 'running_gateway="$(compose --profile meetings ps -q meeting-gateway)" ||'
+assert_contains "$DEPLOY" 'fetch("http://127.0.0.1:8080/idle")'
+assert_contains "$DEPLOY" 'compose --profile meetings up -d --wait --wait-timeout 90 meeting-rtc meeting-gateway'
+idle_line="$(grep -nF 'fetch("http://127.0.0.1:8080/idle")' "$DEPLOY" | cut -d: -f1)"
+stop_line="$(grep -nF 'compose stop circles nginx' "$DEPLOY" | cut -d: -f1)"
+[[ "$idle_line" -lt "$stop_line" ]] || { echo "Check for calls before stopping the app." >&2; exit 1; }
 assert_contains "$DEPLOY" 'compose stop mailpit_ui_proxy'
 assert_contains "$DEPLOY" '[[ "$DEPLOY_CONTAINER_IMAGE_ID" == "$DEPLOY_IMAGE_ID" ]]'
 assert_contains "$DEPLOY" 'mv -f "$LEDGER_TMP" "$IMAGE_LEDGER"'
