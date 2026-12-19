@@ -2,11 +2,9 @@ import { createHmac } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isMeetingBridge } from "@/lib/meeting-bridge-auth";
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
-import { isCanonicalUserHandle } from "@/lib/auth/canonical-user-handle";
 import { readAuthToken } from "@/lib/auth/cookie";
 import { Circles } from "@/lib/data/db";
-import { canDiscoverCircle } from "@/lib/data/circle-visibility-policy";
-import { buildVisibleCircleModuleHandles } from "@/lib/data/client-circle-dto";
+import { canShareMeetingProfile } from "@/lib/data/meeting-profile";
 import { isPersonalProfileMapEligible } from "@/lib/map-visibility";
 import { projectPublicLocation } from "@/lib/location-privacy";
 
@@ -42,19 +40,7 @@ export async function POST(request: NextRequest) {
                 },
             },
         );
-        if (
-            !circle ||
-            !circle.name?.trim() ||
-            !isCanonicalUserHandle(circle.handle) ||
-            circle.isPublic === false ||
-            circle.visibility === "secret" ||
-            (circle.accountStatus && circle.accountStatus !== "active") ||
-            circle.isEmailVerified !== true ||
-            (circle.publishStatus && circle.publishStatus !== "published") ||
-            !(await canDiscoverCircle(undefined, circle)) ||
-            !buildVisibleCircleModuleHandles(circle, []).includes("home")
-        )
-            return deny();
+        if (!circle?.name || !(await canShareMeetingProfile(circle))) return deny();
 
         // Restrict images to this profile's own public, local raster uploads.
         const candidate = circle.picture?.url;

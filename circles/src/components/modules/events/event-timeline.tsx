@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
+import { eventEndDate } from "@/lib/event-dates";
 import { AlertCircle, CalendarIcon, CheckSquare, Clock, MapPin, Users, Pencil } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { useSetAtom } from "jotai";
@@ -99,7 +100,7 @@ function getCanonicalEventId(evt: EventDisplay): string {
 // Ongoing: now between start and end
 function isOngoing(evt: EventDisplay): boolean {
     const start = evt.startAt ? new Date(evt.startAt as any) : undefined;
-    const end = evt.endAt ? new Date(evt.endAt as any) : undefined;
+    const end = eventEndDate(evt);
     if (!start || !end) return false;
     const now = new Date();
     return now >= start && now <= end;
@@ -583,7 +584,7 @@ export default function EventTimeline({
         const upcomingEventEntries = visibleEvents
             .filter((e) => {
                 const start = e.startAt ? new Date(e.startAt as any) : undefined;
-                const end = e.endAt ? new Date(e.endAt as any) : undefined;
+                const end = eventEndDate(e);
                 if (end) return end >= now;
                 if (start) return start >= now;
                 return false;
@@ -613,7 +614,7 @@ export default function EventTimeline({
 
         const pastEventEntries = visibleEvents
             .filter((e) => {
-                const end = e.endAt ? new Date(e.endAt as any) : undefined;
+                const end = eventEndDate(e);
                 const start = e.startAt ? new Date(e.startAt as any) : undefined;
                 if (end) return end < now;
                 if (start) return start < now;

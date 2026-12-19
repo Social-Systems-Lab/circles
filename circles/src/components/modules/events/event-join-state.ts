@@ -1,4 +1,5 @@
 import { eventMeetingPath, getMeetingEventId } from "@/lib/event-meeting";
+import { eventEndDate } from "@/lib/event-dates";
 import type { EventDisplay } from "@/models/models";
 
 export const EVENT_JOIN_OPEN_MINUTES = 15;
@@ -22,8 +23,10 @@ type GetEventJoinStateOptions = {
 };
 
 export function eventJoinEnd(event: EventDisplay) {
-    const end = event.endAt && new Date(event.endAt).getTime();
-    return Number.isFinite(end) ? end : new Date(event.startAt).getTime() + DEFAULT_JOIN_WINDOW_AFTER_START_MS;
+    const end = eventEndDate(event)?.getTime();
+    return end !== undefined && Number.isFinite(end)
+        ? end
+        : new Date(event.startAt).getTime() + DEFAULT_JOIN_WINDOW_AFTER_START_MS;
 }
 
 export function getEventJoinState(

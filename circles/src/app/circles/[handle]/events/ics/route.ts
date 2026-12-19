@@ -1,5 +1,6 @@
 import { calendarEventFields, calendarEventLines, escapeICS, foldLines } from "@/lib/event-ics";
 import { configuredMeetingOrigin } from "@/lib/event-meeting";
+import { eventEndDate, eventEndsOnOrAfter } from "@/lib/event-dates";
 import { expandRecurringOccurrenceDisplays } from "@/lib/event-occurrence";
 import { EventOccurrences, Events } from "@/lib/data/db";
 import { getCircleByHandle, isCirclePublished } from "@/lib/data/circle";
@@ -36,7 +37,7 @@ const defaultDependencies: CircleIcsDependencies = {
         const upcoming = await Events.find({
             ...eventHostCircleMatch(circleId),
             stage: query.stage,
-            endAt: { $gte: query.endingAtOrAfter },
+            $and: [eventEndsOnOrAfter(query.endingAtOrAfter)],
         })
             .sort({ startAt: 1 })
             .limit(query.limit)
@@ -47,6 +48,7 @@ const defaultDependencies: CircleIcsDependencies = {
             ...eventHostCircleMatch(circleId),
             stage: query.stage,
             endAt: { $lt: query.endingAtOrAfter },
+            $nor: [eventEndsOnOrAfter(query.endingAtOrAfter)],
             kamooniMeeting: true,
             "recurrence.frequency": { $exists: true },
         })
@@ -110,7 +112,7 @@ function createCircleIcsGetHandler(dependencies: CircleIcsDependencies = default
             const entries = events.flatMap((event): (Event & { occurrenceId?: string })[] => {
                 if (!local || !event.kamooniMeeting || !event.recurrence) return [event];
                 const start = new Date(event.startAt);
-                const duration = Math.max(0, +new Date(event.endAt) - +start);
+                const duration = Math.max(0, +(eventEndDate(event) ?? start) - +start);
                 // Bound infinite rules. Keep a distant first date already in the feed.
                 const range = { from: new Date(+now - duration), to: new Date(Math.max(+start, +now + 90 * 86400000)) };
                 return expandRecurringOccurrenceDisplays(
