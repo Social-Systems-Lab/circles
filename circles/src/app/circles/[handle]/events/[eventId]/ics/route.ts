@@ -8,7 +8,8 @@ import { canReadEventContent } from "@/lib/data/event-host-read-policy";
 import { getEventIcsRouteOverrides } from "@/lib/data/ics-route-test-dependencies";
 import { parseEventOccurrenceId, resolveGeneratedEventOccurrence } from "@/lib/event-occurrence";
 
-import { eventCalendarResponse, locationToString } from "@/lib/event-ics";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
+import { eventCalendarResponse, calendarEventFields } from "@/lib/event-ics";
 
 const notFound = () => new Response("Not found", { status: 404, headers: { "Cache-Control": "private, no-store" } });
 
@@ -36,7 +37,7 @@ const defaultDependencies: EventIcsDependencies = {
 
 function createEventIcsGetHandler(dependencies: EventIcsDependencies = defaultDependencies) {
     return async function GET(
-        req: Request,
+        _req: Request,
         ctx: { params: Promise<{ handle: string; eventId: string }> },
     ): Promise<Response> {
         try {
@@ -50,7 +51,11 @@ function createEventIcsGetHandler(dependencies: EventIcsDependencies = defaultDe
 
             const viewerDid = await deps.authenticate();
             const circle = await deps.findCircle(handle);
-            if (!circle?._id || !isCirclePublished(circle) || !(await deps.authorizeView(viewerDid, String(circle._id)))) {
+            if (
+                !circle?._id ||
+                !isCirclePublished(circle) ||
+                !(await deps.authorizeView(viewerDid, String(circle._id)))
+            ) {
                 return notFound();
             }
 
@@ -84,31 +89,31 @@ function createEventIcsGetHandler(dependencies: EventIcsDependencies = defaultDe
 
             let calendarEventId = seriesId;
             let { startAt, endAt } = event;
-            if (occurrence) {
+            const selected =
+                occurrence ??
+                (event.kamooniMeeting && configuredMeetingOrigin(process.env) && event.recurrence
+                    ? { occurrenceKey: new Date(startAt).getTime(), originalStartAt: new Date(startAt) }
+                    : null);
+            if (selected) {
                 if (!event.recurrence) return notFound();
-                const state = await deps.findOccurrence(seriesId, occurrence.occurrenceKey);
+                const state = await deps.findOccurrence(seriesId, selected.occurrenceKey);
                 const resolved = resolveGeneratedEventOccurrence(
                     seriesId,
                     { startAt, endAt, recurrence: event.recurrence },
-                    occurrence.originalStartAt,
+                    selected.originalStartAt,
                     state,
                 );
                 if (!resolved || resolved.isOccurrenceCancelled) return notFound();
                 ({ startAt, endAt, occurrenceId: calendarEventId } = resolved);
             }
 
-            const eventUrl = new URL(`/circles/${encodeURIComponent(handle)}/events/${calendarEventId}`, req.url);
-
-            return eventCalendarResponse({
-                title: event.title,
-                description: [event.description, event.virtualUrl].filter(Boolean).join("\n\n"),
-                location: event.isVirtual ? "Online" : locationToString(event.location),
-                startAt,
-                endAt,
-                allDay: event.allDay,
-                uid: `event-${calendarEventId}@${eventUrl.hostname}`,
-                url: eventUrl.href,
-            });
+            return eventCalendarResponse(
+                calendarEventFields(
+                    { ...event, startAt, endAt, occurrenceId: calendarEventId },
+                    handle,
+                    calendarEventId,
+                ),
+            );
         } catch (err) {
             console.error("Error generating ICS:", err);
             return notFound();

@@ -17,10 +17,11 @@ import { userAtom } from "@/lib/data/atoms";
 import { getUserPrivateAction } from "@/components/modules/home/actions";
 
 interface PagesSettingsFormProps {
-    circle: Circle;
+    circle: Pick<Circle, "_id" | "enabledModules" | "circleType">;
+    planEvent?: boolean;
 }
 
-export function PagesSettingsForm({ circle }: PagesSettingsFormProps): React.ReactElement {
+export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFormProps): React.ReactElement {
     const { toast } = useToast();
     const router = useRouter();
     const [user, setUser] = useAtom(userAtom);
@@ -28,7 +29,7 @@ export function PagesSettingsForm({ circle }: PagesSettingsFormProps): React.Rea
 
     // Get all available modules from features
     const availableModules: ModuleInfo[] = modules.filter(
-        (module) => !hiddenPublicModuleHandles.includes(module.handle),
+        (module) => !hiddenPublicModuleHandles.includes(module.handle) && (!planEvent || module.handle === "events"),
     );
 
     const form = useForm({
@@ -65,7 +66,11 @@ export function PagesSettingsForm({ circle }: PagesSettingsFormProps): React.Rea
                 toast({ title: "Success", description: "Modules settings updated successfully" });
                 let userData = await getUserPrivateAction();
                 setUser(userData);
-                router.refresh();
+                if (planEvent && data.enabledModules.includes("events")) {
+                    router.replace("/dev/meeting/events");
+                } else {
+                    router.refresh();
+                }
             } else {
                 toast({
                     title: "Error",
@@ -90,9 +95,11 @@ export function PagesSettingsForm({ circle }: PagesSettingsFormProps): React.Rea
                                 <div className="flex items-center justify-between">
                                     <CardTitle className="text-lg">{module.name}</CardTitle>
                                     <Switch
+                                        aria-label={module.name}
                                         checked={enabledModules.includes(module.handle)}
                                         onCheckedChange={(checked) => handleToggle(module.handle, checked)}
                                         disabled={
+                                            (planEvent && (!form.formState.isReady || isSubmitting)) ||
                                             module.readOnly ||
                                             (module.handle === "funding" && (!user?.isAdmin || circle.circleType !== "circle"))
                                         }
@@ -115,8 +122,8 @@ export function PagesSettingsForm({ circle }: PagesSettingsFormProps): React.Rea
                     ))}
                 </div>
 
-                <Button type="submit" disabled={isSubmitting}>
-                    {isSubmitting ? "Saving..." : "Save Changes"}
+                <Button type="submit" disabled={isSubmitting || (planEvent && !enabledModules.includes("events"))}>
+                    {isSubmitting ? "Saving..." : planEvent ? "Spara och fortsätt" : "Save Changes"}
                 </Button>
             </form>
         </Form>

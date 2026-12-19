@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { isAuthorized } from "@/lib/auth/auth";
 import { formatEventOccurrenceId, isValidEventOccurrenceKey, parseEventOccurrenceId } from "@/lib/event-occurrence";
+import { configuredMeetingOrigin, getMeetingEventId, eventMeetingUrl, externalMeetingUrl } from "@/lib/event-meeting";
 import { getEventDetailHref } from "@/lib/event-route";
 import type { Event, EventInvitation, UserPrivate } from "@/models/models";
 import { getCircleById, isCirclePublished } from "./circle";
@@ -148,6 +149,15 @@ export async function emailNewEventInvitation(eventId: string, circleId: string,
             : event.isVirtual
               ? "Online"
               : address;
+        const meetingEventId = getMeetingEventId(event);
+        let meetingUrl = eventMeetingUrl(event, configuredMeetingOrigin(process.env));
+        if (meetingUrl && event.recurrence && !event.occurrenceId) {
+            // Series invitations refer to the displayed first date only.
+            const first = await getEventById(meetingEventId, user.did);
+            if (!first || first.isOccurrenceCancelled) meetingUrl = "";
+        }
+        if (!event.kamooniMeeting && (event.isHybrid || event.isVirtual))
+            meetingUrl = externalMeetingUrl(event.virtualUrl);
         await sendEmail({
             to: user.email,
             templateAlias: "event-invitation",
@@ -156,6 +166,8 @@ export async function emailNewEventInvitation(eventId: string, circleId: string,
                 when: `${when} ${event.allDay ? "(all day)" : "UTC"}`,
                 location: location || "See the event in Kamooni for location details",
                 actionUrl: url.toString(),
+                ...(meetingUrl && { meetingUrl }),
+                ...(meetingUrl && event.kamooniMeeting && { meetingEventId }),
             },
         });
     } catch {

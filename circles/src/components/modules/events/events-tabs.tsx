@@ -6,19 +6,20 @@ import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import CalendarView from "./calendar";
 import EventTimeline, { type ShiftTimelineItem } from "./event-timeline";
-import { EventDisplay, Circle, TaskDisplay } from "@/models/models";
+import type { EventDisplay, TaskDisplay } from "@/models/models";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { getEventsAction } from "@/app/circles/[handle]/events/actions";
 import { getGoalsAction } from "@/app/circles/[handle]/goals/actions";
 import { getTasksAction } from "@/app/circles/[handle]/tasks/actions";
 import { getIssuesAction } from "@/app/circles/[handle]/issues/actions";
-import { useAtom } from "jotai";
-import { userAtom } from "@/lib/data/atoms";
+import { isPageAccessError } from "@/lib/page-action-access";
 import { getShiftEndAt, getShiftStartAt, isShiftTask } from "../tasks/shift-task-utils";
 
 type Props = {
-    circle: Circle;
+    circleId: string;
+    circleHandle: string;
+    isOwnProfile: boolean;
     events: EventDisplay[];
     canCreate: boolean;
 };
@@ -31,7 +32,7 @@ type Milestone = {
     circleHandle?: string;
 };
 
-function EventsTabsContent({ circle, events, canCreate }: Props) {
+function EventsTabsContent({ circleId, circleHandle, isOwnProfile, events, canCreate }: Props) {
     const searchParams = useSearchParams();
     const router = useRouter();
     const pathname = usePathname();
@@ -42,10 +43,11 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
     }, [searchParams]);
 
     const [tab, setTab] = useState<"calendar" | "timeline">(initialTab as "calendar" | "timeline");
-    const [user] = useAtom(userAtom);
     const [includeCreated, setIncludeCreated] = useState(true);
     const [includeParticipating, setIncludeParticipating] = useState(true);
     const [filteredEvents, setFilteredEvents] = useState(events);
+    const [loadError, setLoadError] = useState<string>();
+    const [reload, setReload] = useState(0);
     const [milestones, setMilestones] = useState<Milestone[]>([]);
     const [shifts, setShifts] = useState<ShiftTimelineItem[]>([]);
 
@@ -68,37 +70,45 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
     );
 
     useEffect(() => {
+        let current = true;
         const fetchEvents = async () => {
-            if (circle.circleType === "user" && user?.did === circle.did) {
+            if (isOwnProfile) {
                 const now = new Date();
                 const lastYear = new Date(now);
                 lastYear.setFullYear(now.getFullYear() - 1);
                 const nextYear = new Date(now);
                 nextYear.setFullYear(now.getFullYear() + 1);
                 const data = await getEventsAction(
-                    circle.handle!,
+                    circleHandle,
                     { from: lastYear.toISOString(), to: nextYear.toISOString() },
                     includeCreated,
                     includeParticipating,
                 );
-                setFilteredEvents(data.events);
+                if (current) setFilteredEvents(data.events);
             }
         };
 
-        fetchEvents();
-    }, [includeCreated, includeParticipating, circle, user]);
+        fetchEvents().catch((error: unknown) => {
+            if (!current) return;
+            setFilteredEvents([]);
+            setLoadError(isPageAccessError(error) ? error.message : "Det gick inte att hämta eventen. Försök igen.");
+        });
+        return () => {
+            current = false;
+        };
+    }, [includeCreated, includeParticipating, circleHandle, isOwnProfile, reload]);
 
     useEffect(() => {
+        let current = true;
         const fetchMilestones = async () => {
             try {
-                const isSelfUserCircle = circle.circleType === "user" && user?.did === circle.did;
-                const includeCreatedFinal = isSelfUserCircle ? includeCreated : undefined;
-                const includeParticipatingFinal = isSelfUserCircle ? includeParticipating : undefined;
+                const includeCreatedFinal = isOwnProfile ? includeCreated : undefined;
+                const includeParticipatingFinal = isOwnProfile ? includeParticipating : undefined;
 
                 const [goalsRes, tasksRes, issuesRes] = await Promise.all([
-                    getGoalsAction(circle.handle!, includeCreatedFinal, includeParticipatingFinal),
-                    getTasksAction(circle.handle!, includeCreatedFinal, includeParticipatingFinal),
-                    getIssuesAction(circle.handle!, includeCreatedFinal, includeParticipatingFinal),
+                    getGoalsAction(circleHandle, includeCreatedFinal, includeParticipatingFinal),
+                    getTasksAction(circleHandle, includeCreatedFinal, includeParticipatingFinal),
+                    getIssuesAction(circleHandle, includeCreatedFinal, includeParticipatingFinal),
                 ]);
 
                 const goalMilestones: Milestone[] = (goalsRes?.goals || [])
@@ -155,16 +165,45 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
                         date: i.targetDate,
                     }));
 
+                if (!current) return;
                 setMilestones([...goalMilestones, ...taskMilestones, ...issueMilestones]);
                 setShifts(shiftItems);
             } catch (e) {
+                if (!current) return;
+                if (isPageAccessError(e)) {
+                    setFilteredEvents([]);
+                    setLoadError(e.message);
+                }
                 setMilestones([]);
                 setShifts([]);
             }
         };
 
         fetchMilestones();
-    }, [circle, user, includeCreated, includeParticipating]);
+        return () => {
+            current = false;
+        };
+    }, [circleHandle, isOwnProfile, includeCreated, includeParticipating, reload]);
+
+    if (loadError)
+        return (
+            <div role="alert" data-event-load-error className="m-4 rounded-xl border bg-white p-5 text-sm">
+                <p>{loadError}</p>
+                <button
+                    type="button"
+                    className="mt-3 font-semibold text-emerald-800 underline"
+                    onClick={() => {
+                        setLoadError(undefined);
+                        setMilestones([]);
+                        setShifts([]);
+                        setReload((value) => value + 1);
+                        router.refresh();
+                    }}
+                >
+                    Försök igen
+                </button>
+            </div>
+        );
 
     const onTabChange = (value: string) => {
         const newTab = (value === "timeline" ? "timeline" : "calendar") as "calendar" | "timeline";
@@ -203,7 +242,7 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
 
                             {canCreate && (
                                 <Link
-                                    href={`/circles/${circle.handle}/events/create`}
+                                    href={`/circles/${circleHandle}/events/create`}
                                     className="inline-flex items-center rounded-md bg-[hsl(var(--button-primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--button-primary-foreground))] hover:bg-[hsl(var(--button-primary-hover))]"
                                 >
                                     Create Event
@@ -211,7 +250,7 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
                             )}
                         </div>
                     </div>
-                    {circle.circleType === "user" && user?.did === circle.did && (
+                    {isOwnProfile && (
                         <div className="flex items-center gap-4 py-2">
                             <div className="flex items-center gap-2">
                                 <Checkbox
@@ -234,8 +273,8 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
 
                     <TabsContent value="timeline" className="mt-0">
                         <EventTimeline
-                            circleHandle={circle.handle!}
-                            circleId={circle._id?.toString()}
+                            circleHandle={circleHandle}
+                            circleId={circleId}
                             events={filteredEvents}
                             shifts={shifts}
                             milestones={milestones}
@@ -247,8 +286,8 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
             <Tabs value={tab} onValueChange={onTabChange} className="w-full">
                 <TabsContent value="calendar" className="mt-0">
                     <CalendarView
-                        circleHandle={circle.handle!}
-                        circleId={circle._id?.toString()}
+                        circleHandle={circleHandle}
+                        circleId={circleId}
                         events={filteredEvents}
                         milestones={milestones}
                     />
@@ -261,7 +300,7 @@ function EventsTabsContent({ circle, events, canCreate }: Props) {
 export default function EventsTabs(props: Props) {
     return (
         <Suspense fallback={<div className="p-8 text-center text-muted-foreground">Loading events...</div>}>
-            <EventsTabsContent {...props} />
+            <EventsTabsContent key={props.circleId} {...props} />
         </Suspense>
     );
 }

@@ -1,0 +1,9 @@
+port: 7880
+rtc:
+    node_ip: 127.0.0.1
+    use_external_ip: false
+    tcp_port: 7881
+    force_tcp: true
+    stun_servers: ["127.0.0.1:7882"]
+logging:
+    level: error

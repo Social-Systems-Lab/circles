@@ -50,7 +50,13 @@ export default async function EventsModule({ circle }: Props) {
 
     return (
         <div className="space-y-4 p-2 md:p-4">
-            <EventsTabs circle={circle} events={events} canCreate={canCreateEvents} />
+            <EventsTabs
+                circleId={circle._id!.toString()}
+                circleHandle={circle.handle!}
+                isOwnProfile={circle.circleType === "user" && circle.did === userDid}
+                events={events}
+                canCreate={canCreateEvents}
+            />
         </div>
     );
 }

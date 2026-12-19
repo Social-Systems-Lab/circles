@@ -1,0 +1,93 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { EventDisplay } from "@/models/models";
+import { getEventJoinState } from "./event-join-state";
+import { configuredMeetingOrigin, externalMeetingUrl, eventMeetingPath } from "@/lib/event-meeting";
+import { googleCalendarUrl } from "@/lib/event-calendar";
+
+const startAt = new Date("2026-03-15T13:00:00Z");
+const endAt = new Date("2026-03-15T14:00:00Z");
+const id = "0123456789abcdef01234567";
+function state(patch: Partial<EventDisplay> = {}, delta = 0, local = true) {
+    return getEventJoinState(
+        { _id: id, isVirtual: true, kamooniMeeting: true, startAt, endAt, stage: "open", ...patch } as EventDisplay,
+        { local, now: new Date(+startAt + delta) },
+    );
+}
+test("calendar links require the configured development site and a canonical room", () => {
+    const env = { NODE_ENV: "development", KAMOONI_MAP_MEETING: "site", CIRCLES_URL: "http://localhost:3214" };
+    const origin = configuredMeetingOrigin(env);
+    assert.equal(origin, env.CIRCLES_URL);
+    for (const patch of [
+        { NODE_ENV: "production" },
+        { KAMOONI_MAP_MEETING: "" },
+        { CIRCLES_URL: "http://localhost:3214@other.invalid" },
+    ]) {
+        assert.equal(configuredMeetingOrigin({ ...env, ...patch }), undefined);
+    }
+    assert.equal(eventMeetingPath(id + "&token=untrusted"), "");
+    for (const link of [
+        "https://kamooni.org/%63ircles/private",
+        "https://example.invalid/dev/meeting?event=" + id,
+        "http://localhost:3214/dev/meeting?event=" + id,
+        "https://user:password@example.invalid",
+        "https://example.invalid/\r\nURL:bad",
+    ])
+        assert.equal(externalMeetingUrl(link), "");
+    const google = (patch: Partial<EventDisplay>, site?: string) =>
+        new URL(
+            googleCalendarUrl(
+                {
+                    _id: id,
+                    title: "Å & B + C",
+                    stage: "open",
+                    startAt,
+                    endAt,
+                    kamooniMeeting: true,
+                    isVirtual: true,
+                    ...patch,
+                } as EventDisplay,
+                site,
+            ),
+        ).searchParams;
+    const link = origin + state()!.href!;
+    assert.equal(google({}, origin).get("location"), link);
+    assert.equal(google({}, origin).get("details"), link);
+    assert.equal(google({}).get("details"), "");
+    assert.equal(google({ isOccurrenceCancelled: true }, origin).get("details"), "");
+    const location = { city: "Växjö", precision: 1 };
+    assert.equal(google({ isVirtual: false, location }, origin).get("location"), location.city);
+    const external = "https://meet.example.invalid/?k=1%2B2&n=abc";
+    const hybrid = google({ isHybrid: true, kamooniMeeting: false, location, virtualUrl: external }, origin);
+    assert.equal(hybrid.get("details"), external);
+    assert.equal(hybrid.get("text"), "Å & B + C");
+    assert.equal(hybrid.get("location"), location.city);
+});
+
+test("local room and external join share time boundaries", () => {
+    for (const patch of [{}, { kamooniMeeting: false, virtualUrl: "https://example.invalid/video" }]) {
+        assert.equal(state(patch, -900001)?.isEnabled, false);
+        assert.equal(state(patch, -900000)?.isEnabled, true);
+        assert.equal(state(patch, 3600000)?.isEnabled, true);
+        assert.equal(state(patch, 3600001)?.isEnabled, false);
+        assert.equal(state({ ...patch, endAt: undefined }, 7200001)?.isEnabled, false);
+    }
+});
+test("physical events and non-Site modes never expose internal meetings", () => {
+    assert.equal(state({ isVirtual: false }), null);
+    assert.equal(state({}, 0, false), null);
+    assert.equal(state({ isVirtual: false, isHybrid: true })?.href, "/dev/meeting?event=" + id);
+    assert.equal(
+        state({ kamooniMeeting: false, virtualUrl: "https://example.invalid/video" })?.href,
+        "https://example.invalid/video",
+    );
+});
+test("only open non-cancelled occurrences can be joined", () => {
+    for (const stage of ["draft", "review", "cancelled"] as const) assert.equal(state({ stage })?.isEnabled, false);
+    assert.equal(state({ isOccurrenceCancelled: true })?.isEnabled, false);
+    assert.equal(state({ startAt: new Date(NaN) })?.isEnabled, false);
+    const recurrence = { frequency: "daily", interval: 1 } as const;
+    const first = state({ recurrence })?.href;
+    assert.equal(first, state({ recurrence, occurrenceId: id + "_" + +startAt })?.href);
+    assert.notEqual(first, state({ recurrence, occurrenceId: id + "_" + (+startAt + 86400000) })?.href);
+});

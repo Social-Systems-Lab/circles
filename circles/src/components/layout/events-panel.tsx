@@ -12,6 +12,7 @@ import { CalendarIcon, Clock, MapPin, Users } from "lucide-react";
 import { format } from "date-fns";
 import { ListFilter } from "@/components/utils/list-filter";
 import { getOpenEventsForListAction } from "@/components/modules/circles/map-explorer-actions";
+import { PlanEventLink } from "@/components/modules/events/plan-event-link";
 import type { EventDisplay, Cause as SDG } from "@/models/models";
 
 function fmtRange(startAt?: Date | string, endAt?: Date | string, allDay?: boolean): string {
@@ -263,6 +264,7 @@ export default function EventsPanel() {
                     {loading ? "Loading…" : `${filteredSorted.length} upcoming`}
                 </div>
             </div>
+            <PlanEventLink />
             <div className="px-2">
                 <div className="flex items-center justify-between gap-3">
                     <ListFilter

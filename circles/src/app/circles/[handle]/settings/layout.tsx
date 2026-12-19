@@ -15,6 +15,11 @@ export default async function SettingsLayout({ params, children }: LayoutProps) 
     if (access.delegatedAboutEditor) return <>{children}</>;
     const { circle } = access;
     const navigation = toSettingsNavigationDto(circle);
+    const isOwnProfile = circle.circleType === "user" && circle.did === access.viewerDid;
 
-    return <SettingsLayoutWrapper navigation={navigation}>{children}</SettingsLayoutWrapper>;
+    return (
+        <SettingsLayoutWrapper navigation={navigation} isOwnProfile={isOwnProfile}>
+            {children}
+        </SettingsLayoutWrapper>
+    );
 }

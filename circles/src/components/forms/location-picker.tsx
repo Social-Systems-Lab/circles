@@ -25,6 +25,7 @@ export const precisionLevels = [
 type PrecisionLevel = 0 | 1 | 2 | 3 | 4;
 
 interface LocationPickerProps {
+    locale?: "sv" | "en";
     value?: Location;
     onChange: (value: Location) => void;
     compact?: boolean; // Add compact mode option
@@ -32,6 +33,7 @@ interface LocationPickerProps {
 }
 
 const LocationPicker: React.FC<LocationPickerProps> = ({
+    locale,
     value,
     onChange,
     compact = false,
@@ -255,7 +257,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({
         setCurrentAreaMessage("");
         if (!navigator.geolocation) {
             setCurrentAreaMessage(
-                "Location access is not available in this browser. Search for a place or select one on the map.",
+                locale === "sv" ? "Sök efter en plats eller välj en på kartan." : "Location access is not available in this browser. Search for a place or select one on the map.",
             );
             return;
         }
@@ -278,7 +280,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({
             },
             () =>
                 setCurrentAreaMessage(
-                    "We couldn’t access your location. You can search for a place or select one on the map.",
+                    locale === "sv" ? "Kunde inte hämta din plats. Sök efter en plats eller välj en på kartan." : "We couldn’t access your location. You can search for a place or select one on the map.",
                 ),
         );
     };
@@ -324,15 +326,15 @@ const LocationPicker: React.FC<LocationPickerProps> = ({
                 onValueChange={handleSuggestionSelect}
                 value={autoCompleteValue}
                 isLoading={isLoading}
-                placeholder="Type or tap map to set location"
-                emptyMessage="No results found"
+                placeholder={locale === "sv" ? "Sök eller välj på kartan" : "Type or tap map to set location"}
+                emptyMessage={locale === "sv" ? "Inga träffar" : "No results found"}
                 onSearch={fetchSuggestions}
                 isLocationConfirmed={isLocationConfirmed}
                 onClear={handleClearLocation}
             />
             <Button type="button" onClick={handleUseCurrentLocation}>
                 <MapPin className="mr-2 h-4 w-4" />
-                {personalProfile ? "Find My Current Area" : "Use Current Location"}
+                {personalProfile ? "Find My Current Area" : locale === "sv" ? "Använd min nuvarande plats" : "Use Current Location"}
             </Button>
             {currentAreaMessage && (
                 <p role="status" className="text-sm text-muted-foreground">

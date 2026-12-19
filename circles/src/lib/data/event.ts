@@ -69,6 +69,8 @@ export const SAFE_EVENT_PROJECTION = {
     images: 1,
     isVirtual: 1,
     virtualUrl: 1,
+    kamooniMeeting: 1,
+    allowMeetingGuests: 1,
     isHybrid: 1,
     startAt: 1,
     endAt: 1,

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { Errors, Models, ServerClient, TemplatedMessage } from "postmark";
 import nodemailer from "nodemailer";
 import crypto from "crypto";
+import { configuredMeetingOrigin, eventMeetingPath, externalMeetingUrl } from "@/lib/event-meeting";
 import { GUEST_INVITATION_PATH, GUEST_INVITATION_TOKEN } from "@/lib/event-guest-invitation";
 
 const SOCIAL_SYSTEMS_LAB_URL = "https://www.socialsystems.io/";
@@ -181,7 +182,33 @@ function validatePendingVerificationMessage(options: EmailOptions, origin: strin
     }
 }
 
-function renderEventInvitation(options: EmailOptions, origin: string) {
+function renderMeetingLink(options: EmailOptions, meetingOrigin?: string, memberTarget?: string) {
+    const { meetingUrl, meetingEventId } = options.templateModel;
+    if ((meetingUrl === undefined || meetingUrl === "") && meetingEventId === undefined) return { text: "", html: "" };
+    const internal = meetingEventId !== undefined;
+    if (internal) {
+        const path = typeof meetingEventId === "string" && eventMeetingPath(meetingEventId);
+        if (
+            !path ||
+            !meetingOrigin ||
+            meetingUrl !== meetingOrigin + path ||
+            (memberTarget && memberTarget !== meetingEventId && !meetingEventId.startsWith(memberTarget + "_"))
+        )
+            throw new EmailDeliveryError();
+    } else if (!meetingUrl || externalMeetingUrl(meetingUrl) !== meetingUrl) {
+        throw new EmailDeliveryError();
+    }
+    const label = internal ? "Open Kamooni video meeting" : "Open meeting link";
+    const note = internal
+        ? "Local meeting on this computer. Sign in with an account that has access to the event."
+        : "";
+    return {
+        text: [label, meetingUrl, note].filter(Boolean).join("\n"),
+        html: '<p><a href="' + escapeHtml(meetingUrl) + '">' + label + "</a></p>" + (note ? "<p>" + note + "</p>" : ""),
+    };
+}
+
+function renderEventInvitation(options: EmailOptions, origin: string, meetingOrigin?: string) {
     const { title, when, location, actionUrl } = options.templateModel;
     if (![title, when, location, actionUrl].every((value) => typeof value === "string" && value.trim())) {
         throw new EmailDeliveryError();
@@ -197,14 +224,15 @@ function renderEventInvitation(options: EmailOptions, origin: string) {
     ) {
         throw new EmailDeliveryError();
     }
+    const meeting = renderMeetingLink(options, meetingOrigin, url.pathname.split("/").pop());
     return {
         subject: "You're invited to an event in Kamooni",
-        text: `You're invited to ${title}\n\nWhen: ${when}\nWhere: ${location}\n\nRespond in Kamooni:\n${url}\n`,
-        html: `<p>You're invited to <strong>${escapeHtml(title)}</strong></p><p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(location)}</p><p><a href="${escapeHtml(url.toString())}">Respond in Kamooni</a></p>`,
+        text: `You're invited to ${title}\n\nWhen: ${when}\nWhere: ${location}${meeting.text ? "\n\n"+meeting.text : ""}\n\nRespond in Kamooni:\n${url}\n`,
+        html: `<p>You're invited to <strong>${escapeHtml(title)}</strong></p><p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(location)}</p>${meeting.html}<p><a href="${escapeHtml(url.toString())}">Respond in Kamooni</a></p>`,
     };
 }
 
-function renderGuestEventInvitation(options: EmailOptions, origin: string) {
+function renderGuestEventInvitation(options: EmailOptions, origin: string, meetingOrigin?: string) {
     const { title, when, location, description, meetingUrl, actionUrl, calendarUrl } = options.templateModel;
     if (![title, when, location, description, meetingUrl, actionUrl, calendarUrl].every((value) => typeof value === "string")) {
         throw new EmailDeliveryError();
@@ -221,18 +249,20 @@ function renderGuestEventInvitation(options: EmailOptions, origin: string) {
     ) {
         throw new EmailDeliveryError();
     }
-    const where = [location, meetingUrl].filter(Boolean).join(" · ");
+    const meeting = renderMeetingLink(options, meetingOrigin);
     return {
         subject: "You're invited to an event in Kamooni",
         text: [
             `You're invited to ${title}`,
-            `When: ${when}\nWhere: ${where}`,
+            `When: ${when}\nWhere: ${location}`,
+            meeting.text,
             description,
             `Respond to the invitation:\n${respond}`,
             `Download calendar file:\n${calendar}`,
         ].filter(Boolean).join("\n\n"),
         html: `<p>You're invited to <strong>${escapeHtml(title)}</strong></p>` +
-            `<p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(where)}</p>` +
+            `<p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(location)}</p>` +
+            meeting.html +
             (description ? `<p>${escapeHtml(description)}</p>` : "") +
             `<p><a href="${escapeHtml(respond.href)}">Respond to the invitation</a></p>` +
             `<p><a href="${escapeHtml(calendar.href)}">Download calendar file</a></p>`,
@@ -309,7 +339,11 @@ export async function sendEmailWithDependencies(
         const eventRenderer =
             options.templateAlias === "event-invitation" ? renderEventInvitation :
                 options.templateAlias === "event-guest-invitation" ? renderGuestEventInvitation : undefined;
-        const eventInvitation = eventRenderer?.(options, requireValue(dependencies.env, "CIRCLES_URL"));
+        const eventInvitation = eventRenderer?.(
+            options,
+            requireValue(dependencies.env, "CIRCLES_URL"),
+            configuration.role === "development" ? configuredMeetingOrigin(dependencies.env) : undefined,
+        );
         if (configuration.transport === "postmark") {
             await dependencies.sendPostmark(configuration, options, eventInvitation);
             return;

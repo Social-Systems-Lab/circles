@@ -101,7 +101,7 @@ function makeEvent(overrides: Partial<Event> = {}): Event & { _id: ObjectId } {
     };
 }
 
-function setup(overrides: Partial<Event> = {}) {
+function setup(overrides: Partial<Event> = {}, deliveryOrigin = origin) {
     let event: ReturnType<typeof makeEvent> | null = makeEvent(overrides);
     const invitations: EventGuestInvitation[] = [];
     const emails: EmailOptions[] = [];
@@ -191,7 +191,7 @@ function setup(overrides: Partial<Event> = {}) {
                     if (!providerAvailable) throw new Error("Delivery unconfirmed");
                 },
                 now: () => now,
-                origin: () => origin,
+                origin: () => deliveryOrigin,
             });
         },
         request: (token: string, operation: string, response?: string, ignoredTarget?: unknown) =>
@@ -322,6 +322,52 @@ test("a signed-out guest can see approved details and change only their own resp
     assert.equal((await h.request(first, "view")).status, 404);
     assert.equal((await h.request(first, "rsvp", "going")).status, 404);
     assert.equal((await h.request(first, "calendar")).status, 404);
+});
+
+test("a local guest invitation requires approval of this occurrence and never exports RSVP credentials", async () => {
+    const local = "http://localhost:3214";
+    const env: Record<string, string | undefined> = process.env;
+    const previous = {
+        NODE_ENV: env.NODE_ENV,
+        CIRCLES_URL: env.CIRCLES_URL,
+        KAMOONI_MAP_MEETING: env.KAMOONI_MAP_MEETING,
+    };
+    try {
+        Object.assign(env, { NODE_ENV: "development", CIRCLES_URL: local, KAMOONI_MAP_MEETING: "site" });
+        const recurrence = { frequency: "weekly" as const, interval: 1 };
+        const data = { recurrence, kamooniMeeting: true };
+        const h = setup(data, local);
+        const key = Date.parse("2030-03-12T15:00:00Z");
+        const target = { ...h.scope, occurrenceKey: key };
+        const occurrenceId = eventId + "_" + key;
+        const link = local + "/dev/meeting?event=" + occurrenceId;
+        const preview = (id: string) =>
+            guestInvitationPreviewKey(
+                {
+                    ...makeEvent(data),
+                    occurrenceId: id,
+                    startAt: new Date(key),
+                    endAt: new Date(key + 5400000),
+                },
+                local,
+            );
+        const to = ["guest@example.invalid"];
+        assert.equal((await h.send(to, target, preview(eventId + "_" + (key - 604800000)))).success, false);
+        assert.equal(h.getConsumed(), 0);
+        assert.equal((await h.send(to, target, preview(occurrenceId))).success, true);
+        assert.equal(h.emails[0].templateModel.meetingUrl, link);
+        assert.equal(h.emails[0].templateModel.meetingEventId, occurrenceId);
+        const ics = (await (await h.request(h.token(), "calendar")).text()).replaceAll("\r\n ", "");
+        assert.ok(ics.includes("URL:" + link + "\r\n"));
+        assert.ok(!ics.includes(h.token()) && !ics.includes("/circles/"));
+        h.setEvent({ recurrence, kamooniMeeting: false });
+        assert.ok(!(await (await h.request(h.token(), "view")).text()).includes("/dev/meeting"));
+    } finally {
+        for (const [k, v] of Object.entries(previous)) {
+            if (v === undefined) delete env[k];
+            else env[k] = v;
+        }
+    }
 });
 
 test("the recurring download and RSVP are scoped to the invited occurrence", async () => {

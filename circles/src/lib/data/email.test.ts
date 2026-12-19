@@ -54,6 +54,62 @@ const stagingConfig = {
     CIRCLES_URL: "https://staging.kamooni.org",
 };
 
+test("local guest and member invitations render the validated room separately from RSVP", async () => {
+    const origin = "http://localhost:3214";
+    const target = "a".repeat(24) + "_1899000000000";
+    const link = origin + "/dev/meeting?event=" + target;
+    const fragment = "#" + "b".repeat(64);
+    for (const guest of [true, false]) {
+        const h = harness("development", {
+            ...stagingConfig,
+            MAILPIT_SMTP_HOST: "127.0.0.1",
+            CIRCLES_URL: origin,
+            KAMOONI_MAP_MEETING: "site",
+            NODE_ENV: "development",
+        });
+        const invitation: EmailOptions = {
+            to: "synthetic@example.invalid",
+            templateAlias: guest ? "event-guest-invitation" : "event-invitation",
+            templateModel: {
+                title: "Å & <möte>",
+                when: "5 March 2030, 15:00 UTC",
+                location: "Väg 1 / Online",
+                description: "Test",
+                meetingUrl: link,
+                meetingEventId: target,
+                actionUrl: guest
+                    ? origin + "/event-invitations" + fragment
+                    : origin + "/circles/demo/events/" + target + "?respond=1#event-rsvp",
+                calendarUrl: origin + "/event-invitations?download=ics" + fragment,
+            },
+        };
+        await sendEmailWithDependencies(invitation, h.dependencies);
+        const { message } = h.captured[0] as { message: { text: string; html: string } };
+        assert.ok(message.text.split("\n").includes(link));
+        assert.ok(message.html.includes('<a href="' + link + '">'));
+        assert.ok(message.html.includes("Å &amp; &lt;möte&gt;"));
+        assert.ok(message.text.includes(invitation.templateModel.actionUrl));
+        for (const meetingUrl of [
+            link + "&token=bogus",
+            link + "1",
+            link.replace(origin, "https://other.invalid"),
+            link.replace("//", "//user@"),
+        ]) {
+            await assert.rejects(
+                sendEmailWithDependencies(
+                    {
+                        ...invitation,
+                        templateModel: { ...invitation.templateModel, meetingUrl },
+                    },
+                    h.dependencies,
+                ),
+                EmailDeliveryError,
+            );
+        }
+        assert.deepEqual(h.calls, { postmark: 0, mailpit: 1 });
+    }
+});
+
 test("guest invitations render the same approved details in Mailpit and Postmark", async () => {
     const guestToken = "a".repeat(64);
     const guestEmail = (origin: string): EmailOptions => ({

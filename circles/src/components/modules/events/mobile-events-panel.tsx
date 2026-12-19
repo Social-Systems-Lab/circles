@@ -7,6 +7,7 @@ import { useAtom } from "jotai";
 import { userAtom } from "@/lib/data/atoms";
 import { ListFilter } from "@/components/utils/list-filter";
 import { getOpenEventsForListAction } from "@/components/modules/circles/map-explorer-actions";
+import { PlanEventLink } from "./plan-event-link";
 import type { EventDisplay, Cause as SDG } from "@/models/models";
 import { CalendarIcon, Clock, MapPin, Users } from "lucide-react";
 import { format } from "date-fns";
@@ -238,6 +239,7 @@ export default function MobileEventsPanel() {
 
     return (
         <div className="flex h-full flex-col">
+            <PlanEventLink />
             <div className="px-3 py-2">
                 <div className="flex items-center justify-between gap-3">
                     <ListFilter

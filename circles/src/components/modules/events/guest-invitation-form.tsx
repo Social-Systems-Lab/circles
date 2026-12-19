@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState, useTransition } from "react";
+import { useMeetingOrigin } from "./use-event-join";
 import { Mail, Send } from "lucide-react";
 import { inviteEventGuestsAction } from "@/app/circles/[handle]/events/actions";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,9 @@ export function GuestInvitationForm({
     const { toast } = useToast();
     const [addresses, setAddresses] = useState("");
     const [pending, startTransition] = useTransition();
-    const details = guestInvitationDetails(event);
+    const origin = useMeetingOrigin();
+    const preview = { ...event, occurrenceId: eventId };
+    const details = guestInvitationDetails(preview, origin);
     const when = formatGuestInvitationWhen(event.startAt, event.endAt, event.allDay);
 
     function send() {
@@ -45,7 +48,7 @@ export function GuestInvitationForm({
                     circleHandle,
                     eventId,
                     recipients,
-                    guestInvitationPreviewKey(event),
+                    guestInvitationPreviewKey(preview, origin),
                 );
                 if (!result.success) {
                     toast({
@@ -57,9 +60,10 @@ export function GuestInvitationForm({
                 }
                 setAddresses("");
                 const { sent, unconfirmed, alreadyInvited } = result;
-                const savedMessage = unconfirmed > 1
-                    ? `${unconfirmed} invitations saved — email delivery unconfirmed`
-                    : "Invitation saved — email delivery unconfirmed";
+                const savedMessage =
+                    unconfirmed > 1
+                        ? `${unconfirmed} invitations saved — email delivery unconfirmed`
+                        : "Invitation saved — email delivery unconfirmed";
                 toast({
                     title:
                         sent > 0
@@ -67,12 +71,13 @@ export function GuestInvitationForm({
                             : unconfirmed > 0
                               ? savedMessage
                               : "Guests already invited",
-                    description: [
-                        sent > 0 && unconfirmed > 0 && savedMessage,
-                        alreadyInvited > 0 && `${alreadyInvited} already invited`,
-                    ]
-                        .filter(Boolean)
-                        .join(" · ") || undefined,
+                    description:
+                        [
+                            sent > 0 && unconfirmed > 0 && savedMessage,
+                            alreadyInvited > 0 && `${alreadyInvited} already invited`,
+                        ]
+                            .filter(Boolean)
+                            .join(" · ") || undefined,
                 });
             } catch {
                 toast({ title: "Could not send guest invitations", variant: "destructive" });
@@ -110,8 +115,22 @@ export function GuestInvitationForm({
                     <p>{when}</p>
                     <p>
                         {details.location}
-                        {details.meetingUrl && ` · ${details.meetingUrl}`}
+                        {details.meetingUrl && (
+                            <>
+                                {" "}
+                                ·{" "}
+                                <a className="underline" target="_blank" rel="noreferrer" href={details.meetingUrl}>
+                                    {details.meetingUrl}
+                                </a>
+                            </>
+                        )}
                     </p>
+                    {event.kamooniMeeting && details.meetingUrl && (
+                        <p>
+                            Local meeting on this computer. Joining requires a Kamooni account with event access. Guest
+                            RSVP does not grant access.
+                        </p>
+                    )}
                     {details.description && <p>{details.description}</p>}
                 </div>
                 <Button

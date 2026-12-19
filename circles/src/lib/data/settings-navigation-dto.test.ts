@@ -89,7 +89,10 @@ test("settings layout constructs and passes the settings navigation DTO", () => 
     const wrapper = read("src/app/circles/[handle]/settings/settings-layout-wrapper.tsx");
 
     assert.match(layout, /const navigation = toSettingsNavigationDto\(circle\)/);
-    assert.match(layout, /<SettingsLayoutWrapper navigation=\{navigation\}>/);
+    assert.match(layout, /circle\.circleType === "user" && circle\.did === access\.viewerDid/);
+    assert.match(layout, /<SettingsLayoutWrapper navigation=\{navigation\} isOwnProfile=\{isOwnProfile\}>/);
+    assert.match(wrapper, /item\.handle !== "subscription" \|\| isOwnProfile/);
+    assert.doesNotMatch(wrapper, /userAtom|useAtom\(/);
     assert.doesNotMatch(layout, /<SettingsLayoutWrapper circle=\{circle\}>/);
     assert.match(wrapper, /<FormNav items=\{navItems\} handle=\{navigation\.handle\} \/>/);
     assert.doesNotMatch(wrapper, /<FormNav items=\{navItems\} circle=/);

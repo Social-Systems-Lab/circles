@@ -3,9 +3,22 @@ import { verifyUserToken } from "@/lib/auth/jwt";
 import { getAuthCookieNamesForClearing, readAuthToken } from "@/lib/auth/cookie";
 import { NextResponse, type NextRequest } from "next/server";
 import { GUEST_INVITATION_PATH } from "@/lib/event-guest-invitation";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
+import { PAGE_ACCESS_CHANGED, PAGE_ACCESS_UNAVAILABLE } from "@/lib/page-action-access";
+
+function actionFailure(status: 401 | 403 | 404 | 503) {
+    return new NextResponse(status === 503 ? PAGE_ACCESS_UNAVAILABLE : PAGE_ACCESS_CHANGED, {
+        status,
+        headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" },
+    });
+}
 
 export async function middleware(request: NextRequest) {
     const pathname = request.nextUrl.pathname;
+    // A redirect on a Server Action POST follows through to a full HTML page.
+    // Never pass a refused action to that page or replay it after cookie removal.
+    const localAction =
+        request.method === "POST" && request.headers.has("next-action") && !!configuredMeetingOrigin(process.env);
     const isMaintenanceMode = process.env.NEXT_PUBLIC_MAINTENANCE_MODE === "true";
 
     if (isMaintenanceMode) {
@@ -15,6 +28,7 @@ export async function middleware(request: NextRequest) {
         );
 
         if (!isBypassed) {
+            if (localAction) return actionFailure(503);
             const redirectUrl = new URL("/holding", request.url);
             redirectUrl.searchParams.set("redirectTo", pathname);
             return Response.redirect(redirectUrl);
@@ -49,7 +63,7 @@ export async function middleware(request: NextRequest) {
 
         // If a user has an old/invalid cookie (e.g. after a deploy or secret change),
         // clear it automatically and reload the same URL once.
-        const res = NextResponse.redirect(request.nextUrl);
+        const res = localAction ? actionFailure(401) : NextResponse.redirect(request.nextUrl);
         for (const cookieName of getAuthCookieNamesForClearing()) {
             res.cookies.set(cookieName, "", { maxAge: 0, path: "/" });
         }
@@ -61,6 +75,7 @@ export async function middleware(request: NextRequest) {
         /^\/circles\/[\w-]+\/events\/[a-f\d]{24}(?:_\d+)?$/i.test(pathname) &&
         request.nextUrl.searchParams.get("respond") === "1"
     ) {
+        if (localAction) return actionFailure(401);
         const loginUrl = new URL("/login", request.url);
         loginUrl.searchParams.set("redirectTo", `${pathname}?respond=1#event-rsvp`);
         return NextResponse.redirect(loginUrl);
@@ -117,6 +132,11 @@ export async function middleware(request: NextRequest) {
             request.headers.get("cookie"),
         );
         const { authenticated, authorized, notFound, notFoundType, error } = await response.json();
+        if (localAction) {
+            if (notFound) return actionFailure(404);
+            if (error || !response.ok) return actionFailure(503);
+            if (!authenticated || !authorized) return actionFailure(403);
+        }
         if (error) {
             return redirectToErrorPage(request);
         }
@@ -137,6 +157,7 @@ export async function middleware(request: NextRequest) {
             return redirectToCircleAccessDenied(request, circleHandle, moduleHandle, "unauthorized");
         }
     } catch (error) {
+        if (localAction) return actionFailure(503);
         return redirectToErrorPage(request);
     }
 }

@@ -1845,6 +1845,8 @@ export const eventSchema = z.object({
     // Format
     isVirtual: z.boolean().optional(),
     virtualUrl: z.string().url().optional(),
+    kamooniMeeting: z.boolean().optional(),
+    allowMeetingGuests: z.boolean().optional(),
     isHybrid: z.boolean().optional(),
     // Schedule
     startAt: z.date(),

@@ -1,3 +1,4 @@
+import { eventMeetingPath, getMeetingEventId } from "@/lib/event-meeting";
 import type { EventDisplay } from "@/models/models";
 
 export const EVENT_JOIN_OPEN_MINUTES = 15;
@@ -5,6 +6,7 @@ const DEFAULT_JOIN_WINDOW_AFTER_START_MS = 2 * 60 * 60 * 1000;
 
 export type EventJoinState = {
     href?: string;
+    internal?: boolean;
     isEnabled: boolean;
     isMissingLink: boolean;
     label: string;
@@ -15,7 +17,13 @@ type GetEventJoinStateOptions = {
     canManageMissingLink?: boolean;
     missingLinkLabel?: string;
     now?: Date;
+    local?: boolean;
 };
+
+export function eventJoinEnd(event: EventDisplay) {
+    const end = event.endAt && new Date(event.endAt).getTime();
+    return Number.isFinite(end) ? end : new Date(event.startAt).getTime() + DEFAULT_JOIN_WINDOW_AFTER_START_MS;
+}
 
 export function getEventJoinState(
     event: EventDisplay,
@@ -23,15 +31,18 @@ export function getEventJoinState(
         canManageMissingLink = false,
         missingLinkLabel = "Missing link",
         now = new Date(),
+        local = false,
     }: GetEventJoinStateOptions = {},
 ): EventJoinState | null {
-    if (!event.isVirtual) {
+    if (!event.isVirtual && !(local && event.isHybrid)) {
         return null;
     }
 
-    const href = event.virtualUrl?.trim();
+    const internal = local && event.kamooniMeeting === true;
+    const id = getMeetingEventId(event);
+    const href = internal ? eventMeetingPath(id) : event.virtualUrl?.trim();
+    if (!event.isVirtual && !internal && !href) return null;
     const start = event.startAt ? new Date(event.startAt as any) : null;
-    const end = event.endAt ? new Date(event.endAt as any) : null;
 
     if (!href) {
         if (!canManageMissingLink) {
@@ -46,55 +57,32 @@ export function getEventJoinState(
         };
     }
 
-    if (event.stage === "cancelled") {
-        return {
-            href,
-            isEnabled: false,
-            isMissingLink: false,
-            label: "Join",
-            title: "This event has been cancelled.",
-        };
-    }
-
-    if (!start || Number.isNaN(start.getTime())) {
-        return {
-            href,
-            isEnabled: true,
-            isMissingLink: false,
-            label: "Join",
-            title: "Join event",
-        };
-    }
-
-    const activationTime = start.getTime() - EVENT_JOIN_OPEN_MINUTES * 60 * 1000;
-    const endTime = end && !Number.isNaN(end.getTime()) ? end.getTime() : start.getTime() + DEFAULT_JOIN_WINDOW_AFTER_START_MS;
-    const nowTime = now.getTime();
-
-    if (nowTime < activationTime) {
-        return {
-            href,
-            isEnabled: false,
-            isMissingLink: false,
-            label: "Join",
-            title: `Available ${EVENT_JOIN_OPEN_MINUTES} minutes before start`,
-        };
-    }
-
-    if (nowTime > endTime) {
-        return {
-            href,
-            isEnabled: false,
-            isMissingLink: false,
-            label: "Join",
-            title: "This event has ended.",
-        };
-    }
-
-    return {
+    const state = (enabled: boolean, localTitle: string, externalTitle: string): EventJoinState => ({
         href,
-        isEnabled: true,
+        isEnabled: enabled,
         isMissingLink: false,
-        label: "Join",
-        title: "Join event",
-    };
+        label: internal ? "Kamooni-video" : "Join",
+        title: internal ? localTitle : externalTitle,
+        ...(internal ? { internal: true } : {}),
+    });
+    if (event.stage === "cancelled" || event.isOccurrenceCancelled || event.occurrenceStatus === "cancelled") {
+        return state(false, "Eventet är inställt.", "This event has been cancelled.");
+    }
+    const invalidStart = !start || !Number.isFinite(start.getTime());
+    if (internal && (event.stage !== "open" || !id || invalidStart)) {
+        return state(false, "Mötet är inte tillgängligt.", "");
+    }
+    if (start && !invalidStart) {
+        if (now.getTime() < start.getTime() - EVENT_JOIN_OPEN_MINUTES * 60_000) {
+            return state(
+                false,
+                `Öppnar ${EVENT_JOIN_OPEN_MINUTES} minuter före start.`,
+                `Available ${EVENT_JOIN_OPEN_MINUTES} minutes before start`,
+            );
+        }
+        if (now.getTime() > eventJoinEnd(event)) {
+            return state(false, "Eventet har avslutats.", "This event has ended.");
+        }
+    }
+    return state(true, "Öppna Kamooni-videomötet", "Join event");
 }
