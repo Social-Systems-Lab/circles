@@ -7,14 +7,16 @@ import { AccessToken, RoomServiceClient, TrackSource } from "livekit-server-sdk"
 import { SignalResponse } from "@livekit/protocol";
 import { WebSocket, WebSocketServer } from "ws";
 
+const deployed = process.argv.includes("--gateway");
 const globe = process.argv.includes("--globe");
 const inApp = process.argv.includes("--app");
 const siteTest = process.argv.includes("--site-test");
-const site = siteTest || process.argv.includes("--site");
-const port = siteTest ? 3214 : site ? 3213 : inApp ? 3212 : globe ? 3211 : 3210;
-const address = (site ? "localhost:" : "127.0.0.1:") + port;
-const origin = "http://" + address;
-const livekit = siteTest
+const site = deployed || siteTest || process.argv.includes("--site");
+const port = deployed ? 8080 : siteTest ? 3214 : site ? 3213 : inApp ? 3212 : globe ? 3211 : 3210;
+const address = deployed ? "staging.kamooni.org" : (site ? "localhost:" : "127.0.0.1:") + port;
+const origin = (deployed ? "https://" : "http://") + address;
+const appOrigin = deployed ? "http://circles:3000" : origin;
+const livekit = deployed ? "meeting-rtc:7880" : siteTest
     ? "127.0.0.1:7920"
     : site
       ? "127.0.0.1:7910"
@@ -23,10 +25,16 @@ const livekit = siteTest
         : globe
           ? "127.0.0.1:7890"
           : "127.0.0.1:7880";
-const secret = process.env.KAMOONI_MEETING_SECRET;
+const apiKey = deployed ? "kamooni-stage" : "demo";
+const secret = deployed
+    ? (await readFile("/run/secrets/meeting.keys", "utf8")).trim().match(/^kamooni-stage: ([a-f0-9]{64})$/)?.[1]
+    : process.env.KAMOONI_MEETING_SECRET;
+if (deployed && (process.env.KAMOONI_MEETINGS_ENABLED !== "true" || process.argv.length !== 3 ||
+    !/^[a-f0-9]{64}$/.test(process.env.KAMOONI_MEETING_BRIDGE ?? "") || process.env.KAMOONI_MEETING_BRIDGE === secret))
+    throw Error("Invalid gateway configuration");
 if (!secret || secret.length < 32) throw Error("Starta med Meeting.ps1");
 delete process.env.KAMOONI_MEETING_SECRET;
-const directRoom = siteTest
+const directRoom = deployed ? "stage-" + randomUUID() : siteTest
     ? "kamooni-meeting-profiles"
     : site
       ? "kamooni-meeting-site"
@@ -35,8 +43,8 @@ const directRoom = siteTest
         : globe
           ? "kamooni-globe"
           : "kamooni-local";
-const bridgeKey = randomUUID();
-const admin = new RoomServiceClient("http://" + livekit, "demo", secret);
+const bridgeKey = deployed ? process.env.KAMOONI_MEETING_BRIDGE : randomUUID();
+const admin = new RoomServiceClient("http://" + livekit, apiKey, secret);
 await admin.listRooms([directRoom]);
 const stopGuard = process.env.KAMOONI_STOP_GUARD;
 delete process.env.KAMOONI_STOP_GUARD;
@@ -50,7 +58,7 @@ const bundle = await build({
     jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
 });
-const assets = new Map([
+const assets = new Map(deployed ? [] : [
     ["/", ["text/html; charset=utf-8", await readFile("index.html")]],
     ["/meeting.js", ["text/javascript", bundle.outputFiles[0].contents]],
     ["/style.css", ["text/css", (await readFile("style.css", "utf8")) + (await readFile("globe.css", "utf8"))]],
@@ -59,7 +67,7 @@ const assets = new Map([
 
 let nextApp;
 const nextSockets = createServer();
-if (inApp || site) {
+if (!deployed && (inApp || site)) {
     process.env.NODE_ENV = "development";
     process.env.KAMOONI_MAP_MEETING = site ? "site" : "1";
     process.env.NEXT_TELEMETRY_DISABLED = "1";
@@ -105,7 +113,8 @@ function describe(count) {
 // Re-read the ordinary Kamooni session before confirmation. A changed account
 // or public profile requires a new preview. Never accept names from a client.
 async function resolveViewer(req, role, point = false) {
-    const response = await fetch(origin + "/dev/meeting/identity", {
+    const response = await fetch(appOrigin + "/dev/meeting/identity", {
+        signal: AbortSignal.timeout(10000),
         method: "POST",
         redirect: "error",
         headers: {
@@ -124,7 +133,7 @@ function manualPoint(header) {
     if (rest.length === 0 && Math.abs(lng) <= 180 && Math.abs(lat) <= 90)
         return { lng: +lng.toFixed(2), lat: +lat.toFixed(2) };
 }
-// Keep LiveKit credentials and refresh tokens behind this loopback-only signaling bridge.
+// Keep LiveKit credentials and refresh tokens behind the signaling bridge.
 // Even hidden subscribers can cause a first-subscription or codec/quality notification.
 // The demo always sends one fixed video layer, without dynacast.
 const privateSignals = new Set([
@@ -134,11 +143,11 @@ const privateSignals = new Set([
     "refreshToken",
     "roomUpdate",
 ]);
-const sockets = new WebSocketServer({ noServer: true });
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 1048576 });
 
 const rooms = new Map();
 async function eventAccess(eventId, cookie) {
-    const response = await fetch(origin + "/dev/meeting/event", {
+    const response = await fetch(appOrigin + "/dev/meeting/event", {
         method: "POST",
         redirect: "error",
         signal: AbortSignal.timeout(60000),
@@ -155,7 +164,23 @@ setInterval(() => {
     }
 }, 10000);
 
+let drainUntil = 0;
 const server = createServer(async (req, res) => {
+    if (deployed && req.url === "/idle" && req.socket.remoteAddress === "127.0.0.1") {
+        if ([...rooms.values()].some((entry) => entry.busy())) return res.writeHead(409).end();
+        // Only a local deployment check can stop accepting tickets before shutdown.
+        drainUntil = Date.now() + 120000;
+        return res.writeHead(204).end();
+    }
+    if (deployed && req.url === "/ready" && req.method === "GET" && req.socket.remoteAddress === "127.0.0.1") {
+        try {
+            await admin.listRooms([directRoom]);
+            if (!(await resolveViewer({ headers: {} }, "join")).guest) throw Error("Unexpected bridge identity");
+            return res.writeHead(204).end();
+        } catch {
+            return res.writeHead(503).end();
+        }
+    }
     if (site) {
         if (req.headers.host !== address) return res.writeHead(403).end();
         // The entire site, including middleware, server actions and sessions, belongs
@@ -180,6 +205,7 @@ const server = createServer(async (req, res) => {
                       "/close",
                   ].includes(req.url);
         if (!meetingRequest) {
+            if (deployed) return res.writeHead(404).end();
             if (req.url.split("?")[0] === "/dev/meeting") res.setHeader("Permissions-Policy", "geolocation=()");
             return nextApp.getRequestHandler()(req, res);
         }
@@ -199,6 +225,8 @@ const server = createServer(async (req, res) => {
         res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
     }
     if (req.headers.host !== address || (req.headers.origin && req.headers.origin !== origin)) return json({}, 403);
+    if (deployed && req.url === "/meeting.js")
+        return res.writeHead(200, { "Content-Type": "text/javascript" }).end(bundle.outputFiles[0].contents);
 
     if (site && req.url === "/status" && stopGuard && req.headers["x-site-stop"] === stopGuard)
         return json({ active: [...rooms.values()].some((entry) => entry.busy()), checkedAll: true });
@@ -208,6 +236,7 @@ const server = createServer(async (req, res) => {
         return json(lists.flat());
     }
     const eventId = site ? (req.headers["x-meeting-event"] ?? "") : "";
+    if (deployed && !eventId) return json({}, 404);
     let event;
     if (eventId) {
         if (!/^[a-f0-9]{24}(?:_\d{1,15})?$/.test(eventId)) return json({}, 404);
@@ -241,7 +270,7 @@ server.on("upgrade", (req, socket, head) => {
     )
         return socket.destroy();
     sockets.handleUpgrade(req, socket, head, (client) => {
-        entry.tickets.delete(id);
+        if (!entry.tickets.delete(id)) return client.terminate();
         entry.bridge(client, url, ticket, req.headers.cookie).catch(() => client.terminate());
     });
 });
@@ -357,6 +386,8 @@ function createRoom(eventId) {
             return json({}, 404);
         }
         if (req.method !== "POST" || req.headers.origin !== origin) return json({}, 403);
+        if (deployed && ["/host", "/watch", "/join"].includes(req.url) && tickets.size >= 64)
+            return json({ error: "För många anslutningsförsök. Försök igen om en stund." }, 429);
         let account;
         if (site && ["/preview-host", "/preview-join", "/host", "/join"].includes(req.url)) {
             const role = req.url.endsWith("host") ? "host" : "join";
@@ -409,6 +440,7 @@ function createRoom(eventId) {
                 return json({});
             }
             case "/host":
+                if (Date.now() < drainUntil) return json({}, 503);
                 if (host) return json({ error: "Rummet har redan en värd." }, 409);
                 return json(issue("host", account));
             case "/watch":
@@ -500,6 +532,13 @@ function createRoom(eventId) {
         ticket.close = close;
         if (ticket.account?.subject) ticket.publicIdentity = () => resolveViewer({ headers: { cookie } }, role);
         if (ticket !== host) guests.add(ticket);
+        // Check for account changes between the HTTP ticket and socket upgrade.
+        // Hidden viewers never resolve a profile.
+        if (deployed && !hidden) {
+            const viewer = await resolveViewer({ headers: { cookie } }, role).catch(() => null);
+            if (!viewer || viewer.subject !== ticket.account?.subject ||
+                !!viewer.guest !== !!ticket.account?.guest || finished) return close();
+        }
 
         if (eventId) {
             // Check the actual socket session as well as the HTTP ticket. Never
@@ -516,7 +555,7 @@ function createRoom(eventId) {
             if (finished || (role !== "host" && !host?.active)) return close();
         }
         const profile = ticket.account?.profile;
-        const token = new AccessToken("demo", secret, {
+        const token = new AccessToken(apiKey, secret, {
             identity,
             ttl: 60,
             name: hidden ? undefined : (profile?.name ?? (role === "host" ? "Alex" : "Kim")),
@@ -557,7 +596,7 @@ function createRoom(eventId) {
                     // This fixed room renders visible profiles from the participant map only.
                     message.value.room.numParticipants = 0;
                     message.value.room.numPublishers = 0;
-                    message.value.iceServers = [];
+                    if (!deployed) message.value.iceServers = [];
                     ticket.active = true;
                     if (ticket === host) enabled = true;
                     data = signal.toBinary();
@@ -579,4 +618,4 @@ function createRoom(eventId) {
         eventId,
     };
 }
-server.listen(port, "127.0.0.1", () => console.log(origin));
+server.listen(port, deployed ? "0.0.0.0" : "127.0.0.1", () => console.log(origin));

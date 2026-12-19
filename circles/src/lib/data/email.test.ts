@@ -54,6 +54,38 @@ const stagingConfig = {
     CIRCLES_URL: "https://staging.kamooni.org",
 };
 
+test("Mailpit renders staging meeting links only for the exact invited occurrence", async () => {
+    const origin = stagingConfig.CIRCLES_URL;
+    const id = "a".repeat(24) + "_1899000000000";
+    const link = origin + "/meet/" + id;
+    const env = { ...stagingConfig, NODE_ENV: "production", KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4) };
+    for (const guest of [true, false]) {
+        const h = harness("staging", env);
+        const fragment = "#" + "b".repeat(64);
+        const options = {
+            to: "fixture@example.invalid",
+            templateAlias: guest ? "event-guest-invitation" : "event-invitation",
+            templateModel: {
+                title: "Test", when: "5 March 2030", location: "Hybrid", description: "",
+                meetingUrl: link, meetingEventId: id,
+                actionUrl: guest ? origin + "/event-invitations" + fragment :
+                    origin + "/circles/demo/events/" + id + "?respond=1#event-rsvp",
+                calendarUrl: origin + "/event-invitations?download=ics" + fragment,
+            },
+        };
+        await sendEmailWithDependencies(options, h.dependencies);
+        const { message } = h.captured[0] as { message: { text: string; html: string } };
+        assert.ok(message.text.includes(link) && message.html.includes('href="' + link + '"'));
+        assert.doesNotMatch(message.text, /localhost|local meeting/i);
+        await assert.rejects(sendEmailWithDependencies(options, harness("staging", stagingConfig).dependencies));
+        options.templateModel.meetingUrl = link + "1";
+        await assert.rejects(sendEmailWithDependencies(options, h.dependencies));
+        assert.equal(h.calls.mailpit, 1);
+        assert.equal(h.calls.postmark, 0);
+    }
+});
+
 test("local guest and member invitations render the validated room separately from RSVP", async () => {
     const origin = "http://localhost:3214";
     const target = "a".repeat(24) + "_1899000000000";

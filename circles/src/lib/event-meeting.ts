@@ -19,7 +19,16 @@ type MeetingEvent = Partial<
 >;
 
 // No request headers, cookies, invitation fragments or LiveKit credentials in a shareable URL.
+export const stagingMeetingOrigin = "https://staging.kamooni.org";
 export function configuredMeetingOrigin(env: Environment): string | undefined {
+    if (env.NODE_ENV === "production") {
+        return env.CIRCLES_URL === stagingMeetingOrigin &&
+            env.KAMOONI_MEETINGS_ENABLED === "true" &&
+            env.EMAIL_TRANSPORT === "mailpit" &&
+            /^[a-f0-9]{64}$/.test(env.KAMOONI_MEETING_BRIDGE ?? "")
+            ? stagingMeetingOrigin
+            : undefined;
+    }
     if (env.NODE_ENV !== "development" || env.KAMOONI_MAP_MEETING !== "site") return;
     const origin = env.CIRCLES_URL;
     if (origin === "http://localhost:3213" || origin === "http://localhost:3214") return origin;
@@ -31,9 +40,18 @@ export function getMeetingEventId(event: MeetingEvent) {
     return id;
 }
 
-export function eventMeetingPath(id: string) {
+export function eventMeetingPath(id: string, origin?: string) {
     if (!/^[a-f0-9]{24}(?:_(?:0|[1-9]\d{0,14}))?$/.test(id)) return "";
+    if (origin === stagingMeetingOrigin) return "/meet/" + id;
     return "/dev/meeting?event=" + id;
+}
+
+export function planningPath(origin?: string) {
+    return origin === stagingMeetingOrigin ? "/meet/new" : "/dev/meeting/events";
+}
+
+export function meetingApiPath(origin?: string) {
+    return origin === stagingMeetingOrigin ? "/meet-api" : "";
 }
 
 export function eventMeetingUrl(event: MeetingEvent, origin?: string) {
@@ -46,7 +64,7 @@ export function eventMeetingUrl(event: MeetingEvent, origin?: string) {
         event.occurrenceStatus === "cancelled"
     )
         return "";
-    const path = eventMeetingPath(getMeetingEventId(event));
+    const path = eventMeetingPath(getMeetingEventId(event), origin);
     return path ? origin + path : "";
 }
 
@@ -66,7 +84,8 @@ export function externalMeetingUrl(value: unknown, httpsOnly = true) {
             /^127\./.test(host) ||
             host === "[::1]" ||
             /^\/dev\/meeting(?:\/|$)/i.test(path) ||
-            (internal && /^\/(?:circles|chat|private-media|storage|event-invitations)(?:\/|$)/i.test(path))
+            host === "meet.kamooni.org" ||
+            (internal && /^\/(?:meet|meet-api|circles|chat|private-media|storage|event-invitations)(?:\/|$)/i.test(path))
         )
             return "";
         return url.href;

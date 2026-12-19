@@ -1,7 +1,9 @@
 import { Room, RoomEvent, Track } from "livekit-client";
 export { Track };
+const secure = location.protocol === "https:";
+const prefix = secure ? "/meet-api" : "";
 export async function post(path, control, { proof, point, eventId, alias } = {}) {
-    const response = await fetch("/" + path, {
+    const response = await fetch(prefix + "/" + path, {
         method: "POST",
         credentials: path === "watch" && !eventId ? "omit" : "same-origin",
         headers: {
@@ -45,5 +47,6 @@ export function prepareRoom(sync, disconnected) {
     return next;
 }
 export async function connect(room, id) {
-    await room.connect("ws://" + location.host, id, { rtcConfig: { iceServers: [] }, maxRetries: 0 });
+    const endpoint = (secure ? "wss://" : "ws://") + location.host + prefix;
+    await room.connect(endpoint, id, { ...(secure ? {} : { rtcConfig: { iceServers: [] } }), maxRetries: 0 });
 }

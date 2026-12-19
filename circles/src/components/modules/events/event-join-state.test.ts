@@ -4,10 +4,55 @@ import type { EventDisplay } from "@/models/models";
 import { getEventJoinState } from "./event-join-state";
 import { configuredMeetingOrigin, externalMeetingUrl, eventMeetingPath } from "@/lib/event-meeting";
 import { googleCalendarUrl } from "@/lib/event-calendar";
+import { isMeetingBridge } from "@/lib/meeting-bridge-auth";
 
 const startAt = new Date("2026-03-15T13:00:00Z");
 const endAt = new Date("2026-03-15T14:00:00Z");
 const id = "0123456789abcdef01234567";
+test("staging rooms require the opt-in, a dedicated bridge secret and internal host", () => {
+    const origin = "https://staging.kamooni.org";
+    const env = {
+        NODE_ENV: "production" as const,
+        CIRCLES_URL: origin,
+        KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4),
+        EMAIL_TRANSPORT: "mailpit",
+    };
+    const headers = new Headers({ host: "circles:3000", "x-meeting-bridge": env.KAMOONI_MEETING_BRIDGE });
+    assert.equal(configuredMeetingOrigin(env), origin);
+    assert.equal(isMeetingBridge(headers, env), true);
+    for (const patch of [
+        { CIRCLES_URL: "https://kamooni.org" },
+        { CIRCLES_URL: origin + ".example.invalid" },
+        { EMAIL_TRANSPORT: "postmark" },
+        { KAMOONI_MEETING_BRIDGE: "" },
+        { KAMOONI_MEETINGS_ENABLED: "false" },
+    ]) {
+        assert.equal(configuredMeetingOrigin({ ...env, ...patch }), undefined);
+        assert.equal(isMeetingBridge(headers, { ...env, ...patch }), false);
+    }
+    headers.set("host", "staging.kamooni.org");
+    assert.equal(isMeetingBridge(headers, env), false);
+    headers.set("host", "circles:3000");
+    headers.set("x-meeting-bridge", "a".repeat(64));
+    assert.equal(isMeetingBridge(headers, env), false);
+    const occurrenceId = id + "_" + +startAt;
+    const event = {
+        _id: id,
+        occurrenceId,
+        isVirtual: true,
+        stage: "open",
+        kamooniMeeting: true,
+        startAt,
+        endAt,
+    } as EventDisplay;
+    const path = "/meet/" + occurrenceId;
+    assert.equal(getEventJoinState(event, { local: true, origin, now: startAt })?.href, path);
+    assert.equal(new URL(googleCalendarUrl(event, origin)).searchParams.get("details"), origin + path);
+    assert.equal(externalMeetingUrl(origin + path), "");
+    assert.equal(externalMeetingUrl(origin + "/%6deet/" + id), "");
+    assert.equal(externalMeetingUrl("https://meet.kamooni.org/test"), "");
+});
 function state(patch: Partial<EventDisplay> = {}, delta = 0, local = true) {
     return getEventJoinState(
         { _id: id, isVirtual: true, kamooniMeeting: true, startAt, endAt, stage: "open", ...patch } as EventDisplay,

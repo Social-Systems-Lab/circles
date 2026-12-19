@@ -119,7 +119,7 @@ export const SidePanel: React.FC = () => {
     }, [sidePanelMode, setFeedPanelDocked]);
 
     const meetingPreview =
-        pathname === "/dev/meeting" &&
+        (pathname === "/dev/meeting" || pathname.startsWith("/meet/")) &&
         contentPreview?.type === "user" &&
         contentPreview.content._id?.startsWith("local-meeting-");
     if (isMobile && !meetingPreview && sidePanelContentVisible !== "toolbox") {

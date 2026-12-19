@@ -16,11 +16,14 @@ export async function verifySettings({ a, db, open, click, url }) {
     });
     const go = (path) => page.goto(path, { waitUntil: "domcontentloaded", timeout: 150000 });
     const toggle = page.locator("form").getByText("Events", { exact: true }).locator("..").getByRole("switch");
+    const repository = process.argv.includes("--repository");
     try {
+        if (repository) await db.Circles.updateOne(a.owned, { $addToSet: { enabledModules: "repository" } });
         const response = await go(settings);
         const html = await response.text();
         const account = page.getByRole("link", { name: "Account Settings", exact: true });
         await account.waitFor();
+        if (repository) await page.getByRole("switch", { name: "Repository", exact: true }).waitFor();
         const serverAccount = html.includes('href="/circles/' + a.handle + '/settings/subscription"');
         console.log(
             "Settings: server account=" + serverAccount + " hydrated account=true hydration errors=" + errors.length,
@@ -42,6 +45,7 @@ export async function verifySettings({ a, db, open, click, url }) {
         }
         await page.waitForURL(settings + "?from=meeting");
         await page.getByRole("heading", { name: "Planera ett event", exact: true }).waitFor();
+        if (repository) assert.equal(await page.locator('form [role="switch"]').count(), 1);
         await toggle.waitFor();
         assert.equal(await toggle.getAttribute("aria-checked"), "false");
         console.log("Settings: direct load, mobile reload and disabled module OK");
@@ -54,6 +58,11 @@ export async function verifySettings({ a, db, open, click, url }) {
         await click(page, "Spara och fortsätt");
         await page.waitForURL(base + "/events/create", { waitUntil: "commit", timeout: 90000 });
         await page.locator("#title").waitFor();
+        if (repository) {
+            const profile = await db.Circles.findOne(a.owned, { projection: { enabledModules: 1 } });
+            assert.ok(profile.enabledModules.includes("repository"));
+            console.log("Settings: Repository preserved when enabling Events");
+        }
         assert.ok(
             (await db.Circles.findOne(a.owned, { projection: { enabledModules: 1 } })).enabledModules.includes(
                 "events",

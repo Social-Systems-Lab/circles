@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { isMeetingBridge } from "@/lib/meeting-bridge-auth";
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
 import { isCanonicalUserHandle } from "@/lib/auth/canonical-user-handle";
 import { readAuthToken } from "@/lib/auth/cookie";
@@ -9,19 +10,11 @@ import { buildVisibleCircleModuleHandles } from "@/lib/data/client-circle-dto";
 import { isPersonalProfileMapEligible } from "@/lib/map-visibility";
 import { projectPublicLocation } from "@/lib/location-privacy";
 
-// Called only by the loopback meeting server. Never serialize a user document.
+// Called only by the private meeting bridge. Never serialize a user document.
 export async function POST(request: NextRequest) {
     const key = process.env.KAMOONI_MEETING_BRIDGE;
     const origin = process.env.CIRCLES_URL;
-    if (
-        process.env.NODE_ENV !== "development" ||
-        process.env.KAMOONI_MAP_MEETING !== "site" ||
-        !key ||
-        request.headers.get("x-meeting-bridge") !== key ||
-        !["http://localhost:3213", "http://localhost:3214"].includes(origin ?? "") ||
-        "http://" + request.headers.get("host") !== origin
-    )
-        return new Response(null, { status: 404 });
+    if (!isMeetingBridge(request.headers, process.env) || !key) return new Response(null, { status: 404 });
 
     const headers = { "Cache-Control": "no-store" };
     const deny = () => new Response(null, { status: 403, headers });

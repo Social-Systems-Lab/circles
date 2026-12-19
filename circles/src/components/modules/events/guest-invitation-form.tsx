@@ -127,8 +127,8 @@ export function GuestInvitationForm({
                     </p>
                     {event.kamooniMeeting && details.meetingUrl && (
                         <p>
-                            Local meeting on this computer. Joining requires a Kamooni account with event access. Guest
-                            RSVP does not grant access.
+                            {origin?.startsWith("http://localhost:") && "Local meeting on this computer. "}
+                            Sign in if the event requires an account. Guest RSVP does not grant access.
                         </p>
                     )}
                     {details.description && <p>{details.description}</p>}

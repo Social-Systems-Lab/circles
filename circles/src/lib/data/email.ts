@@ -187,7 +187,7 @@ function renderMeetingLink(options: EmailOptions, meetingOrigin?: string, member
     if ((meetingUrl === undefined || meetingUrl === "") && meetingEventId === undefined) return { text: "", html: "" };
     const internal = meetingEventId !== undefined;
     if (internal) {
-        const path = typeof meetingEventId === "string" && eventMeetingPath(meetingEventId);
+        const path = typeof meetingEventId === "string" && eventMeetingPath(meetingEventId, meetingOrigin);
         if (
             !path ||
             !meetingOrigin ||
@@ -200,7 +200,8 @@ function renderMeetingLink(options: EmailOptions, meetingOrigin?: string, member
     }
     const label = internal ? "Open Kamooni video meeting" : "Open meeting link";
     const note = internal
-        ? "Local meeting on this computer. Sign in with an account that has access to the event."
+        ? (meetingOrigin?.startsWith("http://localhost:") ? "Local meeting on this computer. " : "") +
+          "Sign in if the event requires an account. An RSVP alone does not grant access."
         : "";
     return {
         text: [label, meetingUrl, note].filter(Boolean).join("\n"),
@@ -342,7 +343,7 @@ export async function sendEmailWithDependencies(
         const eventInvitation = eventRenderer?.(
             options,
             requireValue(dependencies.env, "CIRCLES_URL"),
-            configuration.role === "development" ? configuredMeetingOrigin(dependencies.env) : undefined,
+            configuration.transport === "mailpit" ? configuredMeetingOrigin(dependencies.env) : undefined,
         );
         if (configuration.transport === "postmark") {
             await dependencies.sendPostmark(configuration, options, eventInvitation);

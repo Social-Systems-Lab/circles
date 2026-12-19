@@ -2,6 +2,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
 import { parseEventSubmitStage, type EventHostCircleOption } from "@/lib/event-publish-capability";
 import { z } from "zod";
 import { boundedSafeParse, inspectFormDataBounds } from "@/lib/security/bounded-input";
@@ -806,8 +807,7 @@ export async function getTasksByEventAction(
 }
 
 function localMeetingChoice(form: FormData, isVirtual?: boolean, isHybrid?: boolean) {
-    if (process.env.NODE_ENV !== "development" || process.env.KAMOONI_MAP_MEETING !== "site" ||
-        !["http://localhost:3213", "http://localhost:3214"].includes(process.env.CIRCLES_URL ?? "")) return {};
+    if (!configuredMeetingOrigin(process.env)) return {};
     const online = isVirtual || isHybrid;
     const kamooniMeeting = !!online && form.get("kamooniMeeting") === "on";
     return {

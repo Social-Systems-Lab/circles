@@ -18,6 +18,7 @@ type GetEventJoinStateOptions = {
     missingLinkLabel?: string;
     now?: Date;
     local?: boolean;
+    origin?: string;
 };
 
 export function eventJoinEnd(event: EventDisplay) {
@@ -32,6 +33,7 @@ export function getEventJoinState(
         missingLinkLabel = "Missing link",
         now = new Date(),
         local = false,
+        origin,
     }: GetEventJoinStateOptions = {},
 ): EventJoinState | null {
     if (!event.isVirtual && !(local && event.isHybrid)) {
@@ -40,7 +42,7 @@ export function getEventJoinState(
 
     const internal = local && event.kamooniMeeting === true;
     const id = getMeetingEventId(event);
-    const href = internal ? eventMeetingPath(id) : event.virtualUrl?.trim();
+    const href = internal ? eventMeetingPath(id, origin) : event.virtualUrl?.trim();
     if (!event.isVirtual && !internal && !href) return null;
     const start = event.startAt ? new Date(event.startAt as any) : null;
 

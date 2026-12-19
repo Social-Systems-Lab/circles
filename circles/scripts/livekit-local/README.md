@@ -1,5 +1,28 @@
 # Möte i den lokala Kamooni-sajten
 
+## Separat pilot för staging
+
+Den lokala sajten behåller länkarna nedan. I staging används enbart eventrum på
+`https://staging.kamooni.org/meet/<event-eller-tillfälle>` samt genvägen `/meet/new`.
+Piloten är avstängd som standard. Se `circles/docs/MEETING_PILOT.md` i den separata
+infrastrukturgrenen för startvillkor, nätverk, hemligheter och återställning.
+
+Kör följande från appens `circles` med Docker, Node 22, Chrome, OpenSSL, installerade
+beroenden i denna skriptmapp och lokala avbilder av `nginx:latest` och
+`livekit/livekit-server:v1.14.1`. Sätt `OPENSSL` till programmets sökväg om det saknas i PATH.
+
+```sh
+docker build -t kamooni-meeting-gateway:local-check scripts/livekit-local
+node scripts/livekit-local/verify-gateway.mjs <sökväg-till-infrastrukturens-nginx.staging.conf>
+```
+
+Testet använder ett eget nätverk, ett tillfälligt certifikat, lokal TCP-port 7931 och
+två Chrome-sessioner med syntetiska medier. Det simulerar enbart appens konto- och
+eventsvar samt ersätter värdnamn och Origin i den tillfälliga proxyn. Inga riktiga
+konton eller stagingtjänster används.
+
+## Lokal användning
+
 [Öppna mötet](http://localhost:3213/dev/meeting) i Chrome. Använd **localhost**. Använd separata webbläsarprofiler för olika konton eftersom kakor delas mellan portar.
 
 1. Välj **Var värd** eller **Delta**. Kontrollera namn och bild innan du bekräftar. En inloggad användare behöver en aktiv, verifierad profil med publik profilsida. En ändrad identitet kräver ny förhandsvisning. Gäster kan fylla i ett tillfälligt visningsnamn. De visas alltid som gäster.
