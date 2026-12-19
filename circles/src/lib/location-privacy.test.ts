@@ -123,7 +123,11 @@ const autocomplete = readFileSync("src/components/ui/autocomplete.tsx", "utf8");
 assert.match(autocomplete, /min-w-0 flex-1 [\s\S]*?text-ellipsis whitespace-nowrap/);
 assert.match(autocomplete, /aria-label="Clear selected location"/);
 assert.match(autocomplete, /View full selected location[\s\S]*?break-words/);
-assert.match(locationPicker, /personalProfile \? "Find My Current Area" : "Use Current Location"/);
+assert.match(
+    locationPicker,
+    /personalProfile \? "Find My Current Area" : locale === "sv" \? "Använd min nuvarande plats" : "Use Current Location"/,
+    "personal profiles use area lookup while event locations offer the localized position button",
+);
 assert.match(
     locationPicker,
     /!compact && !personalProfile/,
