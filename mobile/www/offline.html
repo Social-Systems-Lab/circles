@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#346f4c" />
+        <title>Offline — Kamooni</title>
+        <style>
+            :root {
+                color-scheme: light;
+                --bg: #fbfbfb;
+                --card: #ffffff;
+                --brand: #346f4c;
+                --brand-dark: #28573b;
+                --brand-soft: #eaf2ed;
+                --text: #1b2420;
+                --muted: #5a6660;
+                --border: #e3e8e5;
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                min-height: 100dvh;
+                display: grid;
+                place-items: center;
+                padding: 24px;
+                background: var(--bg);
+                color: var(--text);
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            }
+            main {
+                width: 100%;
+                max-width: 360px;
+                background: var(--card);
+                border: 1px solid var(--border);
+                border-radius: 20px;
+                padding: 32px 24px;
+                text-align: center;
+                box-shadow: 0 8px 24px rgba(27, 36, 32, 0.06);
+            }
+            .icon-wrap {
+                width: 68px;
+                height: 68px;
+                margin: 0 auto 18px;
+                border-radius: 50%;
+                background: var(--brand-soft);
+                color: var(--brand);
+                display: grid;
+                place-items: center;
+            }
+            h1 {
+                margin: 0 0 8px;
+                font-size: 1.4rem;
+                letter-spacing: -0.02em;
+            }
+            p {
+                margin: 0 0 24px;
+                color: var(--muted);
+                line-height: 1.5;
+                font-size: 0.95rem;
+            }
+            button {
+                width: 100%;
+                padding: 14px 20px;
+                border: 0;
+                border-radius: 12px;
+                background: var(--brand);
+                color: #ffffff;
+                font: inherit;
+                font-weight: 600;
+                font-size: 0.95rem;
+                cursor: pointer;
+            }
+            button:active {
+                background: var(--brand-dark);
+            }
+            .hint {
+                margin-top: 14px;
+                font-size: 0.82rem;
+                color: var(--muted);
+                min-height: 1.2em;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <div class="icon-wrap" aria-hidden="true">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 20h.01" />
+                    <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+                    <path d="M5 12.859a10 10 0 0 1 5.17-2.69" />
+                    <path d="M19 12.859a10 10 0 0 0-2.007-1.523" />
+                    <path d="M2 8.82a15 15 0 0 1 4.177-2.643" />
+                    <path d="M22 8.82a15 15 0 0 0-11.288-3.764" />
+                    <path d="m2 2 20 20" />
+                </svg>
+            </div>
+            <h1>You're offline</h1>
+            <p>We couldn't reach Kamooni. Check your internet connection and try again.</p>
+            <button id="retry-btn" type="button">Try again</button>
+            <div id="status-hint" class="hint" aria-live="polite"></div>
+        </main>
+        <script>
+            (function () {
+                var TARGET_URL = "https://kamooni.org";
+                var btn = document.getElementById("retry-btn");
+                var hint = document.getElementById("status-hint");
+
+                function reconnect() {
+                    hint.textContent = "Reconnecting…";
+                    btn.disabled = true;
+
+                    if (window.history.length > 1) {
+                        var moved = false;
+                        window.addEventListener(
+                            "pagehide",
+                            function () {
+                                moved = true;
+                            },
+                            { once: true },
+                        );
+                        window.history.back();
+                        window.setTimeout(function () {
+                            if (!moved) {
+                                window.location.replace(TARGET_URL);
+                            }
+                        }, 1200);
+                        return;
+                    }
+
+                    window.location.replace(TARGET_URL);
+                }
+
+                btn.addEventListener("click", reconnect);
+                window.addEventListener("online", function () {
+                    hint.textContent = "Back online. Reconnecting…";
+                    window.setTimeout(reconnect, 400);
+                });
+            })();
+        </script>
+    </body>
+</html>

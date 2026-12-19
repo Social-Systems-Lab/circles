@@ -9,6 +9,7 @@ import {
     isAndroidDevice,
     isIosOrIpadOs,
     isMobileInstallBannerRouteAllowed,
+    isNativeCapacitorApp,
     isStandaloneDisplayMode,
 } from "./install-state";
 
@@ -195,5 +196,18 @@ describe("PWA install guidance helpers", () => {
         assert.equal(getMobileInstallBannerMode({ ...base, pathname: "/chat/123" }), "hidden");
         assert.equal(getMobileInstallBannerMode({ ...base, isAndroid: false, isIos: false }), "hidden");
         assert.equal(getMobileInstallBannerMode({ ...base, hasDeferredPrompt: false }), "hidden");
+    });
+
+    it("detects native Capacitor Android shell as installed standalone mode", () => {
+        assert.equal(isNativeCapacitorApp({ Capacitor: { isNativePlatform: () => true } }), true);
+        assert.equal(isNativeCapacitorApp({ navigator: { userAgent: "Mozilla/5.0 Android KamooniAndroidApp/1.0" } }), true);
+        assert.equal(isNativeCapacitorApp({ navigator: { userAgent: "Mozilla/5.0 Android Chrome/130.0.0.0" } }), false);
+        assert.equal(isNativeCapacitorApp(null), false);
+
+        assert.equal(isStandaloneDisplayMode({ Capacitor: { isNativePlatform: () => true } }), true);
+        assert.equal(
+            isStandaloneDisplayMode({ navigator: { userAgent: "Mozilla/5.0 Android KamooniAndroidApp/1.0" } }),
+            true,
+        );
     });
 });
