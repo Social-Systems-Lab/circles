@@ -8,6 +8,7 @@ import { VerificationSettingsCard } from "./verification-settings-card";
 import { TelegramNotificationsSettingsCard } from "./telegram-notifications-card";
 import { PushNotificationsCard } from "@/components/pwa/push-notifications-card";
 import { InstallAppCard } from "@/components/pwa/install-app-card";
+import { AppAppearanceCard } from "@/components/mobile/app-appearance-card";
 import { updateEmailPreferenceSetting } from "./actions";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
@@ -69,6 +70,7 @@ export default function SubscriptionFormSettings({
                 <EmailPreferencesSettingsCard initialValues={initialEmailPreferences} />
                 <TelegramNotificationsSettingsCard initialChannel={telegramChannel} />
                 <PushNotificationsCard />
+                <AppAppearanceCard />
                 <InstallAppCard />
                 <section className="space-y-4">
                     <div className="space-y-1 px-1">
@@ -96,6 +98,7 @@ export default function SubscriptionFormSettings({
             <EmailPreferencesSettingsCard initialValues={initialEmailPreferences} />
             <TelegramNotificationsSettingsCard initialChannel={telegramChannel} />
             <PushNotificationsCard />
+            <AppAppearanceCard />
             <InstallAppCard />
             <section className="space-y-4">
                 <div className="space-y-1 px-1">

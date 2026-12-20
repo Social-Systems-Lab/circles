@@ -46,6 +46,7 @@ import { getCircleDefaultPath } from "@/lib/utils/circle-routes";
 import { dispatchNotificationRefresh } from "@/lib/client/notification-events";
 import { getPostArchiveNavigationTarget } from "@/lib/chat/archive-navigation";
 import { revokePushSubscriptionOnLogout } from "@/lib/push/client-push";
+import { AppAppearanceInlineControl } from "@/components/mobile/app-appearance-card";
 
 type Milestone = {
     id: string;
@@ -707,6 +708,7 @@ export const UserToolbox = () => {
                         Sign out
                     </Button>
                 </div>
+                <AppAppearanceInlineControl />
             </CardHeader>
             <CardContent className="p-0">
                 <Tabs value={tab} onValueChange={handleTabChange} className="flex h-full flex-col">

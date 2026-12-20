@@ -8,8 +8,16 @@ import {
     type CapacitorBridgeWindow,
     type CapacitorListenerHandle,
 } from "@/lib/mobile/native-bridge";
-
-const KAMOONI_STATUS_BAR_COLOR = "#346f4c";
+import {
+    getSystemPrefersDark,
+    NATIVE_APP_CLASS,
+    NATIVE_DARK_CLASS,
+    NATIVE_STATUS_BAR_DARK_COLOR,
+    NATIVE_STATUS_BAR_LIGHT_COLOR,
+    NATIVE_THEME_CHANGE_EVENT,
+    readNativeThemePreference,
+    resolveNativeTheme,
+} from "@/lib/mobile/native-theme";
 
 function dismissOpenDialog(): boolean {
     if (typeof document === "undefined") {
@@ -48,24 +56,74 @@ export function NativeAppBridge() {
             return;
         }
 
-        document.documentElement.classList.add("kamooni-native-app");
+        const root = document.documentElement;
+        root.classList.add(NATIVE_APP_CLASS);
 
-        const statusBar = win.Capacitor?.Plugins?.StatusBar;
-        if (statusBar) {
-            try {
-                void statusBar.setOverlaysWebView?.({ overlay: false });
-                void statusBar.setBackgroundColor?.({ color: KAMOONI_STATUS_BAR_COLOR });
-                void statusBar.setStyle?.({ style: "DARK" });
-            } catch {
-                // Ignore status bar plugin errors on older WebViews.
+        const applyTheme = () => {
+            const preference = readNativeThemePreference(window.localStorage);
+            const resolved = resolveNativeTheme(preference, getSystemPrefersDark(window));
+            const isDark = resolved === "dark";
+
+            root.classList.toggle(NATIVE_DARK_CLASS, isDark);
+            root.classList.toggle("dark", isDark);
+            root.style.colorScheme = resolved;
+
+            const statusBar = win.Capacitor?.Plugins?.StatusBar;
+            if (statusBar) {
+                try {
+                    void statusBar.setOverlaysWebView?.({ overlay: false });
+                    void statusBar.setBackgroundColor?.({
+                        color: isDark ? NATIVE_STATUS_BAR_DARK_COLOR : NATIVE_STATUS_BAR_LIGHT_COLOR,
+                    });
+                    void statusBar.setStyle?.({ style: "DARK" });
+                } catch {
+                    // Ignore status bar plugin errors on older WebViews.
+                }
             }
+
+            const keyboard = win.Capacitor?.Plugins?.Keyboard;
+            if (keyboard) {
+                try {
+                    void keyboard.setStyle?.({ style: isDark ? "DARK" : "LIGHT" });
+                } catch {
+                    // Ignore keyboard plugin errors on older WebViews.
+                }
+            }
+        };
+
+        applyTheme();
+
+        let mediaQuery: MediaQueryList | null = null;
+        const handleSystemChange = () => applyTheme();
+        try {
+            mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+            if (mediaQuery.addEventListener) {
+                mediaQuery.addEventListener("change", handleSystemChange);
+            } else {
+                mediaQuery.addListener?.(handleSystemChange);
+            }
+        } catch {
+            mediaQuery = null;
         }
+
+        window.addEventListener(NATIVE_THEME_CHANGE_EVENT, applyTheme);
+
+        const cleanupTheme = () => {
+            window.removeEventListener(NATIVE_THEME_CHANGE_EVENT, applyTheme);
+            if (mediaQuery) {
+                if (mediaQuery.removeEventListener) {
+                    mediaQuery.removeEventListener("change", handleSystemChange);
+                } else {
+                    mediaQuery.removeListener?.(handleSystemChange);
+                }
+            }
+            root.classList.remove(NATIVE_APP_CLASS, NATIVE_DARK_CLASS, "dark");
+            root.style.colorScheme = "";
+        };
 
         const appPlugin = win.Capacitor?.Plugins?.App;
         if (!appPlugin) {
-            return () => {
-                document.documentElement.classList.remove("kamooni-native-app");
-            };
+            return cleanupTheme;
         }
 
         let disposed = false;
@@ -111,7 +169,7 @@ export function NativeAppBridge() {
 
         return () => {
             disposed = true;
-            document.documentElement.classList.remove("kamooni-native-app");
+            cleanupTheme();
             for (const handle of handles) {
                 try {
                     void handle.remove();

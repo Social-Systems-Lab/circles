@@ -7,7 +7,7 @@
         <title>Offline — Kamooni</title>
         <style>
             :root {
-                color-scheme: light;
+                color-scheme: light dark;
                 --bg: #fbfbfb;
                 --card: #ffffff;
                 --brand: #346f4c;
@@ -16,6 +16,18 @@
                 --text: #1b2420;
                 --muted: #5a6660;
                 --border: #e3e8e5;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #111714;
+                    --card: #1a221e;
+                    --brand: #469668;
+                    --brand-dark: #346f4c;
+                    --brand-soft: #1f3328;
+                    --text: #edf2ef;
+                    --muted: #9aa8a0;
+                    --border: #2c3832;
+                }
             }
             * {
                 box-sizing: border-box;

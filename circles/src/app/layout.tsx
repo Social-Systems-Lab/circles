@@ -76,6 +76,22 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                             <FeedPostDialog /> {/* Add FeedPostDialog here */}
                         </main>
                     </ChatRoomListProvider>
+                    <Script id="native-theme-init" strategy="beforeInteractive">
+                        {`
+                        (function() {
+                            try {
+                                if (!/KamooniAndroidApp\\//i.test(navigator.userAgent || "")) return;
+                                var root = document.documentElement;
+                                root.classList.add("kamooni-native-app");
+                                var pref = localStorage.getItem("kamooni_native_theme_preference_v1");
+                                var isDark = pref === "dark" || (pref !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+                                root.classList.toggle("kamooni-native-dark", isDark);
+                                root.classList.toggle("dark", isDark);
+                                root.style.colorScheme = isDark ? "dark" : "light";
+                            } catch (e) {}
+                        })();
+                        `}
+                    </Script>
                     <Script id="version-check">
                         {`
                         (function() {

@@ -23,6 +23,10 @@ export type CapacitorHapticsPlugin = {
     selectionChanged?: () => Promise<void> | void;
 };
 
+export type CapacitorKeyboardPlugin = {
+    setStyle?: (options: { style: "DARK" | "LIGHT" | "DEFAULT" }) => Promise<void> | void;
+};
+
 export type CapacitorBridgeWindow = WindowLike & {
     Capacitor?: {
         isNativePlatform?: () => boolean;
@@ -30,6 +34,7 @@ export type CapacitorBridgeWindow = WindowLike & {
             App?: CapacitorAppPlugin;
             StatusBar?: CapacitorStatusBarPlugin;
             Haptics?: CapacitorHapticsPlugin;
+            Keyboard?: CapacitorKeyboardPlugin;
         };
     };
 };

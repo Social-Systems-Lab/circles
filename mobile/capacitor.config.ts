@@ -62,7 +62,7 @@ const config: CapacitorConfig = {
         },
         Keyboard: {
             resize: KeyboardResize.Body,
-            style: KeyboardStyle.Light,
+            style: KeyboardStyle.Default,
             resizeOnFullScreen: true,
         },
     },
