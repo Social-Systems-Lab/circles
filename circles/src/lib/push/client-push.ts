@@ -160,16 +160,30 @@ export async function fetchPushConfig(fetchFn: typeof fetch = fetch): Promise<Pu
             credentials: "same-origin",
         });
         if (!response.ok) {
-            return { enabled: false, dispatchEnabled: false, vapidPublicKey: null };
+            return {
+                enabled: false,
+                dispatchEnabled: false,
+                vapidPublicKey: null,
+                nativeFcmEnabled: false,
+                nativeFcmDispatchEnabled: false,
+            };
         }
         const data = (await response.json()) as Partial<PublicPushConfig>;
         return {
             enabled: data.enabled === true,
             dispatchEnabled: data.dispatchEnabled === true,
             vapidPublicKey: typeof data.vapidPublicKey === "string" ? data.vapidPublicKey : null,
+            nativeFcmEnabled: data.nativeFcmEnabled === true,
+            nativeFcmDispatchEnabled: data.nativeFcmDispatchEnabled === true,
         };
     } catch {
-        return { enabled: false, dispatchEnabled: false, vapidPublicKey: null };
+        return {
+            enabled: false,
+            dispatchEnabled: false,
+            vapidPublicKey: null,
+            nativeFcmEnabled: false,
+            nativeFcmDispatchEnabled: false,
+        };
     }
 }
 

@@ -21,6 +21,7 @@ import { FeedPostDialog } from "@/components/global-create/feed-post-dialog"; //
 import { MobileInstallBanner } from "@/components/pwa/mobile-install-banner";
 import { PwaLifecycle } from "@/components/pwa/pwa-lifecycle";
 import { NativeAppBridge } from "@/components/mobile/native-app-bridge";
+import { NativePushManager } from "@/components/mobile/native-push-manager";
 
 // Disable caching for this layout to prevent the "hard refresh bug"
 export const dynamic = "force-dynamic";
@@ -69,6 +70,7 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                             <Authenticator />
                             <PwaLifecycle />
                             <NativeAppBridge />
+                            <NativePushManager />
                             <MobileInstallBanner />
                             <ImageGallery />
                             <Onboarding />

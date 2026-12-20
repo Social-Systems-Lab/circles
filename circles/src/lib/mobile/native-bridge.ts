@@ -27,6 +27,25 @@ export type CapacitorKeyboardPlugin = {
     setStyle?: (options: { style: "DARK" | "LIGHT" | "DEFAULT" }) => Promise<void> | void;
 };
 
+export type CapacitorNotificationPermissionStatus = {
+    receive?: "prompt" | "prompt-with-rationale" | "granted" | "denied";
+};
+
+export type CapacitorPushNotificationsPlugin = {
+    checkPermissions: () => Promise<CapacitorNotificationPermissionStatus>;
+    requestPermissions: () => Promise<CapacitorNotificationPermissionStatus>;
+    register: () => Promise<void>;
+    removeAllDeliveredNotifications?: () => Promise<void>;
+    addListener: (
+        eventName:
+            | "registration"
+            | "registrationError"
+            | "pushNotificationReceived"
+            | "pushNotificationActionPerformed",
+        listenerFunc: (event: any) => void,
+    ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+};
+
 export type CapacitorBridgeWindow = WindowLike & {
     Capacitor?: {
         isNativePlatform?: () => boolean;
@@ -35,6 +54,7 @@ export type CapacitorBridgeWindow = WindowLike & {
             StatusBar?: CapacitorStatusBarPlugin;
             Haptics?: CapacitorHapticsPlugin;
             Keyboard?: CapacitorKeyboardPlugin;
+            PushNotifications?: CapacitorPushNotificationsPlugin;
         };
     };
 };

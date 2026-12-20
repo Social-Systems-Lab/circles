@@ -52,9 +52,59 @@ Test each item on your Android phone:
 
 ---
 
-## 4. What Comes Next
+## 4. Phase 2 — Firebase Cloud Messaging (FCM) Setup
 
-- **Phase 2:** Native Firebase Cloud Messaging (FCM) push notifications with separate Android notification channels (`messages`, `events`, `tasks`, `community`, `account`), notification badges/grouping, and post-signup/login *"Enable Notifications"* prompt.
+Native Android push notifications are wired and stay safely disabled until you add your Firebase credentials.
+
+### Step A: Create a free Firebase project & Android app
+1. Go to [console.firebase.google.com](https://console.firebase.google.com) and create a project (free Spark plan covers FCM).
+2. Add an **Android app** with package name **`org.kamooni.app`**.
+3. Download **`google-services.json`**. *(Never commit this file to git.)*
+4. Go to **Project Settings → Service accounts → Generate new private key** to download the service account `.json`. *(Never commit this file to git.)*
+
+### Step B: Add `google-services.json` to GitHub Actions Secrets
+Run this one-liner in **Windows PowerShell** (replace the path with where you saved `google-services.json`) to copy the base64 value to your clipboard:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\Downloads\google-services.json")) | Set-Clipboard
+```
+
+Then in GitHub → **Settings → Secrets and variables → Actions → New repository secret**:
+- **Name:** `FIREBASE_GOOGLE_SERVICES_JSON_BASE64`
+- **Value:** paste from clipboard
+
+### Step C: Enable FCM on Staging / Production Server `.env`
+Add these values to the server `.env` (keep `FCM_PUSH_ENABLED=false` until ready to test):
+
+```env
+FCM_PUSH_ENABLED=true
+FCM_PUSH_DISPATCH_ENABLED=true
+FIREBASE_PROJECT_ID=your-firebase-project-id
+FIREBASE_CLIENT_EMAIL=firebase-adminsdk-xxxxx@your-firebase-project-id.iam.gserviceaccount.com
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+```
+
+*(Or provide the full JSON or base64 string in `FIREBASE_SERVICE_ACCOUNT_JSON` instead of the 3 individual fields.)*
+
+### Step D: Phase 2 Notification Channels Created on Android
+- `kamooni_messages` — **Messages & mentions** (High importance, badge enabled)
+- `kamooni_events` — **Events & invitations** (High importance, badge enabled)
+- `kamooni_tasks` — **Tasks & shifts** (Default importance, badge enabled)
+- `kamooni_community` — **Circles & discussions** (Default importance, badge enabled)
+- `kamooni_account` — **Account & verification** (High importance, badge enabled)
+
+### Phase 2 Test Checklist
+- [ ] Sign in on the Android app → friendly **"Stay updated on Kamooni"** prompt appears after login.
+- [ ] Tap **Enable notifications** → Android permission dialog appears; granting saves the device token.
+- [ ] Account Settings → **Push Notifications** shows active Android device and **Send test** button.
+- [ ] Sending a test or real notification delivers to the phone with Kamooni's monochrome icon, `#346f4c` accent, right Android channel, and badge count.
+- [ ] Tapping a notification opens the right page inside Kamooni and clears delivered notifications.
+- [ ] Signing out revokes the Android device token so the next user on the same phone never receives old notifications.
+
+---
+
+## 5. What Comes Next
+
 - **Phase 3:** Android Share Menu support (share links, text, and images from WhatsApp/Chrome/Gallery into Kamooni via `/share`).
 - **Phase 4:** Verified App Links (`/.well-known/assetlinks.json`), release upload keystore, and signed `.aab` bundle for Google Play.
 

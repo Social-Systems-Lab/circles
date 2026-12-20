@@ -12,7 +12,9 @@ export type NotificationRefreshReason =
     | "chat-read"
     | "chat-sent"
     | "chat-rooms-changed"
-    | "app-visible";
+    | "app-visible"
+    | "native-push-received"
+    | "native-push-opened";
 
 export type NotificationRefreshDetail = {
     reason?: NotificationRefreshReason;

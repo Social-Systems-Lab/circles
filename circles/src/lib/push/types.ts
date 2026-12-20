@@ -1,5 +1,7 @@
 import type { ObjectId } from "mongodb";
 
+export type PushTransport = "web_push" | "fcm_android";
+
 export type PushSubscriptionKeys = {
     p256dh: string;
     auth: string;
@@ -8,6 +10,8 @@ export type PushSubscriptionKeys = {
 export type PushSubscriptionDoc = {
     _id?: ObjectId | string;
     userDid: string;
+    transport?: PushTransport;
+    fcmToken?: string;
     endpoint: string;
     endpointHash: string;
     keys: PushSubscriptionKeys;
@@ -20,6 +24,7 @@ export type PushSubscriptionDoc = {
 
 export type PushSubscriptionSummary = {
     id: string;
+    transport?: PushTransport;
     createdAt: string;
     lastSeenAt: string;
     userAgentSummary?: string;

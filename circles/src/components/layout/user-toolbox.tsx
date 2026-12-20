@@ -46,6 +46,10 @@ import { getCircleDefaultPath } from "@/lib/utils/circle-routes";
 import { dispatchNotificationRefresh } from "@/lib/client/notification-events";
 import { getPostArchiveNavigationTarget } from "@/lib/chat/archive-navigation";
 import { revokePushSubscriptionOnLogout } from "@/lib/push/client-push";
+import {
+    clearDeliveredNativeNotifications,
+    revokeNativePushTokenOnLogout,
+} from "@/lib/mobile/native-push";
 import { AppAppearanceInlineControl } from "@/components/mobile/app-appearance-card";
 
 type Milestone = {
@@ -385,6 +389,7 @@ export const UserToolbox = () => {
         closeToolbox();
         try {
             await revokePushSubscriptionOnLogout();
+            await revokeNativePushTokenOnLogout();
             await logOut();
             router.push("/");
         } catch (error) {
@@ -651,7 +656,10 @@ export const UserToolbox = () => {
     const handleTabChange = useCallback(
         (nextTab: string) => {
             setTab(nextTab as ToolboxTab);
-            if (nextTab === "notifications") dispatchNotificationRefresh({ reason: "notifications-opened" });
+            if (nextTab === "notifications") {
+                dispatchNotificationRefresh({ reason: "notifications-opened" });
+                void clearDeliveredNativeNotifications();
+            }
             if (nextTab === "chat") void refreshChatRooms();
         },
         [refreshChatRooms],

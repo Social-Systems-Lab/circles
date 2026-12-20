@@ -26,6 +26,63 @@ export function hashPushEndpoint(endpoint: string): string {
     return crypto.createHash("sha256").update(endpoint).digest("hex");
 }
 
+const MAX_FCM_TOKEN_LENGTH = 512;
+const MIN_FCM_TOKEN_LENGTH = 20;
+const WHITESPACE_OR_CONTROL_RE = /[\s\u0000-\u001f\u007f]/;
+
+export type ValidatedNativePushTokenInput = {
+    token: string;
+    platform: "android";
+    userAgentSummary?: string;
+};
+
+export function buildNativeFcmEndpoint(token: string): string {
+    return `fcm://android/${token}`;
+}
+
+export function validateNativePushTokenPayload(
+    input: unknown,
+): { ok: true; value: ValidatedNativePushTokenInput } | { ok: false; error: string } {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+        return { ok: false, error: "Invalid native push token payload" };
+    }
+
+    const record = input as Record<string, unknown>;
+    const platform = typeof record.platform === "string" ? record.platform.trim().toLowerCase() : "android";
+    if (platform !== "android") {
+        return { ok: false, error: "Only android native push tokens are supported" };
+    }
+
+    if (typeof record.token !== "string") {
+        return { ok: false, error: "FCM device token is required" };
+    }
+    const token = record.token.trim();
+    if (
+        token.length < MIN_FCM_TOKEN_LENGTH ||
+        token.length > MAX_FCM_TOKEN_LENGTH ||
+        WHITESPACE_OR_CONTROL_RE.test(token)
+    ) {
+        return { ok: false, error: "Invalid FCM device token format" };
+    }
+
+    let userAgentSummary: string | undefined;
+    if (typeof record.userAgentSummary === "string") {
+        const cleaned = record.userAgentSummary.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+        if (cleaned) {
+            userAgentSummary = cleaned.slice(0, MAX_USER_AGENT_SUMMARY_LENGTH);
+        }
+    }
+
+    return {
+        ok: true,
+        value: {
+            token,
+            platform: "android",
+            ...(userAgentSummary ? { userAgentSummary } : {}),
+        },
+    };
+}
+
 export function isAllowedPushEndpointHostname(hostname: string): boolean {
     const normalized = hostname.trim().toLowerCase().replace(/\.+$/, "");
     if (!normalized) {

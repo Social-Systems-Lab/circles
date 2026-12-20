@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
-import { isWebPushDispatchEnabled, type PushEnv } from "./config";
+import {
+    isAnyPushDispatchEnabled,
+    isFcmPushDispatchEnabled,
+    isWebPushDispatchEnabled,
+    type PushEnv,
+} from "./config";
+import type { SendFcmOptions } from "./fcm-adapter";
 import { buildGenericPushPayload, getPushCategoryForNotificationType } from "./payload";
 import { normalizePushPreferences } from "./preferences";
 import type {
@@ -57,6 +63,7 @@ export type PushDispatcherStore = {
     ) => Promise<boolean>;
     isNotificationRead: (notificationId: string, userDid: string) => Promise<boolean>;
     isConversationMuted: (conversationId: string, userDid: string) => Promise<boolean>;
+    getUnreadNotificationCount?: (userDid: string) => Promise<number>;
     revokeSubscriptionAndCancelJobs: (
         subscriptionId: PushSubscriptionDoc["_id"],
         reason: string,
@@ -73,6 +80,11 @@ export type PushDispatcherDeps = {
         subscription: { endpoint: string; keys: PushSubscriptionDoc["keys"] },
         payload: PushNotificationPayload,
         options?: { ttlSeconds?: number; env?: PushEnv },
+    ) => Promise<WebPushSendOutcome>;
+    sendFcmPush?: (
+        token: string,
+        payload: PushNotificationPayload,
+        options: SendFcmOptions,
     ) => Promise<WebPushSendOutcome>;
 };
 
@@ -295,6 +307,13 @@ async function createMongoDispatcherStore(): Promise<PushDispatcherStore> {
             );
             return Boolean(pref);
         },
+        async getUnreadNotificationCount(userDid) {
+            if (!userDid) return 0;
+            return Notifications.countDocuments({
+                userId: userDid,
+                isRead: { $ne: true },
+            });
+        },
         async revokeSubscriptionAndCancelJobs(subscriptionId, reason, now) {
             const objId = toObjectId(subscriptionId);
             await PushSubscriptions.updateOne(
@@ -324,12 +343,16 @@ async function resolveDeps(deps?: PushDispatcherDeps) {
     const sendPush =
         deps?.sendPush ??
         (await import("./web-push-adapter")).sendWebPushNotification;
+    const sendFcmPush =
+        deps?.sendFcmPush ??
+        (await import("./fcm-adapter")).sendFcmNotification;
     return {
         env: deps?.env ?? process.env,
         now: deps?.now ?? (() => new Date()),
         random: deps?.random ?? Math.random,
         store,
         sendPush,
+        sendFcmPush,
     };
 }
 
@@ -338,7 +361,7 @@ export async function enqueuePushJobsForNotifications(
     deps?: PushDispatcherDeps,
 ): Promise<PushEnqueueStats> {
     const env = deps?.env ?? process.env;
-    if (!isWebPushDispatchEnabled(env) || !notifications.length) {
+    if (!isAnyPushDispatchEnabled(env) || !notifications.length) {
         return { enqueued: 0, skipped: notifications.length };
     }
 
@@ -432,11 +455,11 @@ export async function processPendingPushJobs(
     };
 
     const env = deps?.env ?? process.env;
-    if (!isWebPushDispatchEnabled(env)) {
+    if (!isAnyPushDispatchEnabled(env)) {
         return stats;
     }
 
-    const { now: nowFn, random, store, sendPush } = await resolveDeps(deps);
+    const { now: nowFn, random, store, sendPush, sendFcmPush } = await resolveDeps(deps);
     await store.ensureIndexes?.();
 
     const maxClaims = Math.min(Math.max(0, limit), 100);
@@ -524,11 +547,50 @@ export async function processPendingPushJobs(
             Math.max(60, Math.floor((job.expiresAt.getTime() - now.getTime()) / 1000)),
         );
 
-        const outcome = await sendPush(
-            { endpoint: subscription.endpoint, keys: subscription.keys },
-            job.payload,
-            { ttlSeconds: remainingTtlSeconds, env },
-        );
+        let outcome: WebPushSendOutcome;
+        if (subscription.transport === "fcm_android") {
+            if (!isFcmPushDispatchEnabled(env)) {
+                await store.finishJob(job._id, token, {
+                    status: "skipped",
+                    lastError: "fcm_dispatch_disabled",
+                    completedAt: now,
+                    now,
+                });
+                stats.skipped += 1;
+                continue;
+            }
+            const category = getPushCategoryForNotificationType(job.notificationType);
+            const unreadCount = store.getUnreadNotificationCount
+                ? await store.getUnreadNotificationCount(job.userDid)
+                : undefined;
+            const fcmToken =
+                subscription.fcmToken ||
+                (subscription.endpoint.startsWith("fcm://android/")
+                    ? subscription.endpoint.slice("fcm://android/".length)
+                    : "");
+            outcome = await sendFcmPush(fcmToken, job.payload, {
+                category,
+                unreadCount,
+                ttlSeconds: remainingTtlSeconds,
+                env,
+            });
+        } else {
+            if (!isWebPushDispatchEnabled(env)) {
+                await store.finishJob(job._id, token, {
+                    status: "skipped",
+                    lastError: "web_push_dispatch_disabled",
+                    completedAt: now,
+                    now,
+                });
+                stats.skipped += 1;
+                continue;
+            }
+            outcome = await sendPush(
+                { endpoint: subscription.endpoint, keys: subscription.keys },
+                job.payload,
+                { ttlSeconds: remainingTtlSeconds, env },
+            );
+        }
 
         if (outcome.outcome === "accepted") {
             await store.finishJob(job._id, token, {

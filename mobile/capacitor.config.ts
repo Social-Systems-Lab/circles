@@ -65,6 +65,9 @@ const config: CapacitorConfig = {
             style: KeyboardStyle.Default,
             resizeOnFullScreen: true,
         },
+        PushNotifications: {
+            presentationOptions: ["badge", "sound", "alert"],
+        },
     },
 };
 

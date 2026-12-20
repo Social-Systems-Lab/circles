@@ -1,5 +1,8 @@
 package org.kamooni.app;
 
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,7 +29,71 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
+        createNotificationChannels();
         showNativeSplashOverlay();
+    }
+
+    private void createNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+
+        registerChannel(
+            manager,
+            "kamooni_messages",
+            "Messages & mentions",
+            "Direct messages and chat mentions",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        registerChannel(
+            manager,
+            "kamooni_events",
+            "Events & invitations",
+            "Event invitations, updates, and cancellations",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        registerChannel(
+            manager,
+            "kamooni_tasks",
+            "Tasks & shifts",
+            "Task assignments, verification updates, and shift confirmations",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        registerChannel(
+            manager,
+            "kamooni_community",
+            "Circles & discussions",
+            "Circle invites, comments, replies, proposals, issues, and goals",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        registerChannel(
+            manager,
+            "kamooni_account",
+            "Account & verification",
+            "Account verification status and admin updates",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+    }
+
+    private void registerChannel(
+        NotificationManager manager,
+        String id,
+        String name,
+        String description,
+        int importance
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        NotificationChannel channel = new NotificationChannel(id, name, importance);
+        channel.setDescription(description);
+        channel.setShowBadge(true);
+        manager.createNotificationChannel(channel);
     }
 
     private void showNativeSplashOverlay() {

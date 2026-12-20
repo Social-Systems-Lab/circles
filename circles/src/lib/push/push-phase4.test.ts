@@ -386,4 +386,94 @@ describe("Durable push enqueue and dispatcher lifecycle", () => {
         assert.equal(retryDelay, 120_000);
         assert.ok([...jobs.values()].some((j) => j.notificationId === "n-retry" && j.status === "failed"));
     });
+
+    it("routes fcm_android subscriptions to FCM adapter with category and unreadCount alongside web_push", async () => {
+        const currentNow = new Date("2026-12-20T03:00:00Z");
+        const fcmEnv = {
+            WEB_PUSH_ENABLED: "true",
+            WEB_PUSH_DISPATCH_ENABLED: "true",
+            WEB_PUSH_VAPID_SUBJECT: "mailto:hello@socialsystems.io",
+            WEB_PUSH_VAPID_PUBLIC_KEY: "public",
+            WEB_PUSH_VAPID_PRIVATE_KEY: "private",
+            FCM_PUSH_ENABLED: "true",
+            FCM_PUSH_DISPATCH_ENABLED: "true",
+            FIREBASE_PROJECT_ID: "kamooni-test",
+            FIREBASE_CLIENT_EMAIL: "admin@kamooni-test.iam.gserviceaccount.com",
+            FIREBASE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\\ntest\\n-----END PRIVATE KEY-----",
+        };
+
+        const { store, subMap } = createMemoryDispatcherStore({
+            users: [{ did: "did:alice", handle: "alice", accountStatus: "active" }],
+            subscriptions: [
+                {
+                    _id: "sub-web",
+                    userDid: "did:alice",
+                    transport: "web_push",
+                    endpoint: "https://fcm.googleapis.com/fcm/send/web",
+                    endpointHash: "hw1",
+                    keys: { p256dh: "k", auth: "a" },
+                    createdAt: currentNow,
+                    lastSeenAt: currentNow,
+                },
+                {
+                    _id: "sub-fcm-ok",
+                    userDid: "did:alice",
+                    transport: "fcm_android",
+                    fcmToken: "android_token_ok_1234567890",
+                    endpoint: "fcm://android/android_token_ok_1234567890",
+                    endpointHash: "hf1",
+                    keys: { p256dh: "", auth: "" },
+                    createdAt: currentNow,
+                    lastSeenAt: currentNow,
+                },
+                {
+                    _id: "sub-fcm-gone",
+                    userDid: "did:alice",
+                    transport: "fcm_android",
+                    fcmToken: "android_token_gone_1234567890",
+                    endpoint: "fcm://android/android_token_gone_1234567890",
+                    endpointHash: "hf2",
+                    keys: { p256dh: "", auth: "" },
+                    createdAt: currentNow,
+                    lastSeenAt: currentNow,
+                },
+            ],
+        });
+        store.getUnreadNotificationCount = async () => 7;
+
+        const enq = await enqueuePushJobsForNotifications(
+            [{ _id: "n-mixed", userId: "did:alice", type: "pm_received", content: { conversationId: "c1" } }],
+            { env: fcmEnv, store, now: () => currentNow },
+        );
+        assert.equal(enq.enqueued, 3);
+
+        const webCalls: string[] = [];
+        const fcmCalls: Array<{ token: string; category: string; unreadCount?: number }> = [];
+
+        const stats = await processPendingPushJobs(10, {
+            env: fcmEnv,
+            store,
+            now: () => currentNow,
+            sendPush: async (sub) => {
+                webCalls.push(sub.endpoint);
+                return { outcome: "accepted", statusCode: 201 };
+            },
+            sendFcmPush: async (token, _payload, options) => {
+                fcmCalls.push({ token, category: options.category, unreadCount: options.unreadCount });
+                if (token.includes("gone")) {
+                    return { outcome: "permanent_revoke", statusCode: 404, errorCode: "UNREGISTERED" };
+                }
+                return { outcome: "accepted", statusCode: 200 };
+            },
+        });
+
+        assert.equal(stats.accepted, 2);
+        assert.equal(stats.revoked, 1);
+        assert.equal(stats.failed, 1);
+        assert.deepEqual(webCalls, ["https://fcm.googleapis.com/fcm/send/web"]);
+        assert.equal(fcmCalls.length, 2);
+        assert.equal(fcmCalls[0].category, "messages");
+        assert.equal(fcmCalls[0].unreadCount, 7);
+        assert.ok(subMap.get("sub-fcm-gone")?.revokedAt instanceof Date);
+    });
 });
