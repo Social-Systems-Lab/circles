@@ -2,6 +2,7 @@ package org.kamooni.app;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -14,6 +15,7 @@ import android.widget.ImageView;
 import androidx.core.content.ContextCompat;
 import androidx.core.splashscreen.SplashScreen;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.PluginHandle;
 
 public class MainActivity extends BridgeActivity {
 
@@ -28,9 +30,31 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
+        registerPlugin(ShareBridgePlugin.class);
         super.onCreate(savedInstanceState);
         createNotificationChannels();
+        dispatchShareIntent(getIntent());
         showNativeSplashOverlay();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        dispatchShareIntent(intent);
+    }
+
+    private void dispatchShareIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+            return;
+        }
+        if (bridge == null) {
+            return;
+        }
+        PluginHandle handle = bridge.getPlugin("ShareBridge");
+        if (handle != null && handle.getInstance() instanceof ShareBridgePlugin) {
+            ((ShareBridgePlugin) handle.getInstance()).handleShareIntent(intent);
+        }
     }
 
     private void createNotificationChannels() {

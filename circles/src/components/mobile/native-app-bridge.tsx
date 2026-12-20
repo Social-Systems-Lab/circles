@@ -18,6 +18,7 @@ import {
     readNativeThemePreference,
     resolveNativeTheme,
 } from "@/lib/mobile/native-theme";
+import { setPendingClientShare, type NativeSharePayload } from "@/lib/mobile/native-share";
 
 function dismissOpenDialog(): boolean {
     if (typeof document === "undefined") {
@@ -121,8 +122,9 @@ export function NativeAppBridge() {
             root.style.colorScheme = "";
         };
 
+        const sharePlugin = win.Capacitor?.Plugins?.ShareBridge;
         const appPlugin = win.Capacitor?.Plugins?.App;
-        if (!appPlugin) {
+        if (!appPlugin && !sharePlugin) {
             return cleanupTheme;
         }
 
@@ -131,34 +133,56 @@ export function NativeAppBridge() {
 
         const register = async () => {
             try {
-                const urlHandle = await appPlugin.addListener("appUrlOpen", (event) => {
-                    const targetPath = resolveNativeDeepLinkPath(event?.url, window.location.origin);
-                    if (targetPath) {
-                        router.push(targetPath);
+                if (sharePlugin) {
+                    const shareHandle = await sharePlugin.addListener("shareReceived", (payload: NativeSharePayload) => {
+                        if (payload) {
+                            setPendingClientShare(payload);
+                            router.push("/share");
+                        }
+                    });
+                    if (disposed) {
+                        void shareHandle.remove();
+                    } else {
+                        handles.push(shareHandle);
                     }
-                });
-                if (disposed) {
-                    void urlHandle.remove();
-                } else {
-                    handles.push(urlHandle);
+
+                    const pending = await sharePlugin.getPendingShare();
+                    if (!disposed && pending?.share && window.location.pathname !== "/share") {
+                        setPendingClientShare(pending.share as NativeSharePayload);
+                        router.push("/share");
+                    }
                 }
 
-                const backHandle = await appPlugin.addListener("backButton", (event) => {
-                    if (dismissOpenDialog()) {
-                        return;
+                if (appPlugin) {
+                    const urlHandle = await appPlugin.addListener("appUrlOpen", (event) => {
+                        const targetPath = resolveNativeDeepLinkPath(event?.url, window.location.origin);
+                        if (targetPath) {
+                            router.push(targetPath);
+                        }
+                    });
+                    if (disposed) {
+                        void urlHandle.remove();
+                    } else {
+                        handles.push(urlHandle);
                     }
 
-                    if (event?.canGoBack && window.history.length > 1) {
-                        window.history.back();
-                        return;
-                    }
+                    const backHandle = await appPlugin.addListener("backButton", (event) => {
+                        if (dismissOpenDialog()) {
+                            return;
+                        }
 
-                    void appPlugin.minimizeApp?.();
-                });
-                if (disposed) {
-                    void backHandle.remove();
-                } else {
-                    handles.push(backHandle);
+                        if (event?.canGoBack && window.history.length > 1) {
+                            window.history.back();
+                            return;
+                        }
+
+                        void appPlugin.minimizeApp?.();
+                    });
+                    if (disposed) {
+                        void backHandle.remove();
+                    } else {
+                        handles.push(backHandle);
+                    }
                 }
             } catch {
                 // Ignore listener registration errors if native plugin is unavailable.

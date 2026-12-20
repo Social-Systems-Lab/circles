@@ -103,10 +103,64 @@ FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY----
 
 ---
 
-## 5. What Comes Next
+## 5. Phase 3 — WhatsApp-Style "Share to Kamooni"
 
-- **Phase 3:** Android Share Menu support (share links, text, and images from WhatsApp/Chrome/Gallery into Kamooni via `/share`).
-- **Phase 4:** Verified App Links (`/.well-known/assetlinks.json`), release upload keystore, and signed `.aab` bundle for Google Play.
+Kamooni appears directly in Android's native **Share** menu for links, text, and single images (up to 10 MB) from WhatsApp, Chrome, Gallery, YouTube, and other apps (plus installed Android PWAs via `manifest.webmanifest` `share_target`).
+
+### Phase 3 Test Checklist
+- [ ] Share a web link from Chrome → select **Kamooni** → `/share` opens pre-filled with title & link.
+- [ ] Share a photo from Gallery or WhatsApp → select **Kamooni** → image preview appears.
+- [ ] Choose **Send to Chat**, pick a conversation, tap **Send** → arrives in chat with attachment.
+- [ ] Choose **Publish Post**, pick a circle (or your feed), tap **Publish Post** → appears on `/foryou`.
+
+---
+
+## 6. Phase 4 — Verified App Links & Google Play Release (`.aab`)
+
+### A. Generate an Android Upload Keystore (once)
+Run in a terminal with Java `keytool` (save a safe offline backup of `kamooni-upload.jks` and the passwords!):
+
+```bash
+keytool -genkey -v -keystore kamooni-upload.jks -alias kamooni-upload -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Encode it to base64 in **Windows PowerShell**:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("kamooni-upload.jks")) | Set-Clipboard
+```
+
+Add these 4 **GitHub Repository Secrets** (**Settings → Secrets and variables → Actions**):
+- `ANDROID_KEYSTORE_BASE64` — pasted base64 keystore string
+- `ANDROID_KEYSTORE_PASSWORD` — keystore password
+- `ANDROID_KEY_ALIAS` — `kamooni-upload`
+- `ANDROID_KEY_PASSWORD` — key password
+
+### B. Build the Signed Google Play `.aab`
+1. Open **GitHub → Actions → Android Play Release (AAB)**.
+2. Click **Run workflow** and enter `version_name` (e.g. `1.0.0`) and `version_code` (must increase each upload: `1`, `2`, `3`...).
+3. Download **`kamooni-android-release-aab`**, unzip **`app-release.aab`**, and upload to **Google Play Console**.
+
+### C. Enable Verified App Links (`/.well-known/assetlinks.json`)
+Once your app is registered in **Google Play Console → Setup → App signing**, copy the **SHA-256 certificate fingerprint** and add it to server `.env`:
+
+```env
+ANDROID_APP_LINK_PACKAGE_NAME=org.kamooni.app
+ANDROID_APP_LINK_SHA256_FINGERPRINTS=AA:BB:CC:...
+```
+
+Verify with:
+
+```bash
+curl -sS https://kamooni.org/.well-known/assetlinks.json
+```
+
+### D. Firebase Service Account JSON Base64 One-Liner (Windows PowerShell)
+To avoid escaping newlines in `FIREBASE_PRIVATE_KEY`, encode the downloaded Firebase service account `.json` and store it in server `.env` as `FIREBASE_SERVICE_ACCOUNT_JSON`:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\Downloads\kamooni-app-firebase-adminsdk-*.json")) | Set-Clipboard
+```
 
 ---
 

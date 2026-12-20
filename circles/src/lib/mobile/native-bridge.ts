@@ -46,6 +46,15 @@ export type CapacitorPushNotificationsPlugin = {
     ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
 };
 
+export type CapacitorShareBridgePlugin = {
+    getPendingShare: () => Promise<{ share?: any | null }>;
+    clearPendingShare: () => Promise<void>;
+    addListener: (
+        eventName: "shareReceived",
+        listenerFunc: (payload: any) => void,
+    ) => Promise<CapacitorListenerHandle> | CapacitorListenerHandle;
+};
+
 export type CapacitorBridgeWindow = WindowLike & {
     Capacitor?: {
         isNativePlatform?: () => boolean;
@@ -55,6 +64,7 @@ export type CapacitorBridgeWindow = WindowLike & {
             Haptics?: CapacitorHapticsPlugin;
             Keyboard?: CapacitorKeyboardPlugin;
             PushNotifications?: CapacitorPushNotificationsPlugin;
+            ShareBridge?: CapacitorShareBridgePlugin;
         };
     };
 };
