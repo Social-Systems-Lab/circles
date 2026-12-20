@@ -1,5 +1,5 @@
 import { isNativeCapacitorApp } from "@/lib/pwa/install-state";
-import type { CapacitorBridgeWindow } from "./native-bridge";
+import type { CapacitorBridgeWindow, CapacitorListenerHandle, CapacitorPushNotificationsPlugin } from "./native-bridge";
 
 export const NATIVE_PUSH_PROMPT_DISMISSED_KEY = "kamooni_native_push_prompt_dismissed_v1";
 export const NATIVE_FCM_TOKEN_STORAGE_KEY = "kamooni_native_fcm_token_v1";
@@ -122,12 +122,15 @@ export async function getNativePushPermissionState(): Promise<NativePushPermissi
     }
 }
 
-export async function registerNativeFcmTokenWithServer(token: string): Promise<boolean> {
+export async function registerNativeFcmTokenWithServer(
+    token: string,
+    fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
     if (!token || !token.trim()) {
         return false;
     }
     try {
-        const response = await fetch("/api/push/native-tokens", {
+        const response = await fetchImpl("/api/push/native-tokens", {
             method: "POST",
             credentials: "same-origin",
             headers: {
@@ -150,13 +153,97 @@ export async function registerNativeFcmTokenWithServer(token: string): Promise<b
     }
 }
 
-export async function requestNativePushOptIn(): Promise<
+const REGISTRATION_TIMEOUT_MS = 5000;
+
+async function waitForNativeRegistrationToken(
+    plugin: CapacitorPushNotificationsPlugin,
+    timeoutMs: number = REGISTRATION_TIMEOUT_MS,
+): Promise<{ ok: true; token: string } | { ok: false; message: string }> {
+    const handles: CapacitorListenerHandle[] = [];
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+        return await new Promise<{ ok: true; token: string } | { ok: false; message: string }>((resolve) => {
+            const finish = (outcome: { ok: true; token: string } | { ok: false; message: string }) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                if (timer) {
+                    clearTimeout(timer);
+                }
+                resolve(outcome);
+            };
+
+            const setupAndRegister = async () => {
+                try {
+                    const regHandle = await plugin.addListener("registration", (event: { value?: string }) => {
+                        const value = typeof event?.value === "string" ? event.value.trim() : "";
+                        if (value) {
+                            finish({ ok: true, token: value });
+                        }
+                    });
+                    handles.push(regHandle);
+
+                    const errHandle = await plugin.addListener("registrationError", () => {
+                        finish({
+                            ok: false,
+                            message: "Firebase push registration failed on this device.",
+                        });
+                    });
+                    handles.push(errHandle);
+
+                    timer = setTimeout(() => {
+                        const cached = readCachedNativeFcmToken();
+                        if (cached) {
+                            finish({ ok: true, token: cached });
+                            return;
+                        }
+                        finish({
+                            ok: false,
+                            message: "Could not register this Android device for notifications. Try again shortly.",
+                        });
+                    }, timeoutMs);
+
+                    await plugin.register();
+                } catch {
+                    finish({
+                        ok: false,
+                        message: "Could not register this Android device for notifications.",
+                    });
+                }
+            };
+
+            void setupAndRegister();
+        });
+    } finally {
+        if (timer) {
+            clearTimeout(timer);
+        }
+        for (const handle of handles) {
+            try {
+                await handle.remove();
+            } catch {
+                // Ignore listener cleanup errors.
+            }
+        }
+    }
+}
+
+export async function requestNativePushOptIn(deps?: {
+    windowObj?: CapacitorBridgeWindow;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+}): Promise<
     { ok: true; permission: "granted" } | { ok: false; reason: "unsupported" | "denied" | "error"; message: string }
 > {
-    if (typeof window === "undefined") {
+    const win =
+        deps?.windowObj ??
+        (typeof window !== "undefined" ? (window as CapacitorBridgeWindow) : undefined);
+    if (!win) {
         return { ok: false, reason: "unsupported", message: "Notifications are unavailable." };
     }
-    const win = window as CapacitorBridgeWindow;
     const plugin = win.Capacitor?.Plugins?.PushNotifications;
     if (!isNativeCapacitorApp(win) || !plugin) {
         return { ok: false, reason: "unsupported", message: "Native push plugin is unavailable." };
@@ -171,12 +258,28 @@ export async function requestNativePushOptIn(): Promise<
                 message: "Notifications are blocked. You can enable them anytime in Android app settings.",
             };
         }
-        await plugin.register();
-        const cached = readCachedNativeFcmToken();
-        if (cached) {
-            await registerNativeFcmTokenWithServer(cached);
+
+        const registration = await waitForNativeRegistrationToken(plugin, deps?.timeoutMs);
+        if (!registration.ok) {
+            return {
+                ok: false,
+                reason: "error",
+                message: registration.message,
+            };
         }
-        window.dispatchEvent(new Event(NATIVE_PUSH_STATE_CHANGE_EVENT));
+
+        const saved = await registerNativeFcmTokenWithServer(registration.token, deps?.fetchImpl);
+        if (!saved) {
+            return {
+                ok: false,
+                reason: "error",
+                message: "Notifications were allowed on Android, but saving this device failed. Please try again.",
+            };
+        }
+
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(NATIVE_PUSH_STATE_CHANGE_EVENT));
+        }
         return { ok: true, permission: "granted" };
     } catch {
         return {

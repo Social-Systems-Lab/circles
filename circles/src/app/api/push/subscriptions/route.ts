@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
-import { isWebPushEnabled } from "@/lib/push/config";
+import { isFcmPushEnabled, isWebPushEnabled } from "@/lib/push/config";
 import { assertSameOriginMutation } from "@/lib/push/csrf";
 import { pushMutationRateLimiter } from "@/lib/push/rate-limit";
 import {
@@ -22,7 +22,7 @@ export async function GET() {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const enabled = isWebPushEnabled();
+    const enabled = isWebPushEnabled() || isFcmPushEnabled();
     if (!enabled) {
         return NextResponse.json(
             { enabled: false, subscriptions: [] },
