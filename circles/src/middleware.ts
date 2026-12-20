@@ -3,6 +3,7 @@ import { verifyUserToken } from "@/lib/auth/jwt";
 import { getAuthCookieNamesForClearing, readAuthToken } from "@/lib/auth/cookie";
 import { NextResponse, type NextRequest } from "next/server";
 import { GUEST_INVITATION_PATH } from "@/lib/event-guest-invitation";
+import { resolveAndroidAppEntryRedirect } from "@/lib/mobile/android-app-routing";
 
 export async function middleware(request: NextRequest) {
     const pathname = request.nextUrl.pathname;
@@ -62,6 +63,16 @@ export async function middleware(request: NextRequest) {
             res.cookies.set(cookieName, "", { maxAge: 0, path: "/" });
         }
         return res;
+    }
+
+    const androidAppRedirect = resolveAndroidAppEntryRedirect({
+        pathname,
+        method: request.method,
+        userAgent: request.headers.get("user-agent"),
+        isAuthenticated: Boolean(token),
+    });
+    if (androidAppRedirect) {
+        return NextResponse.redirect(new URL(androidAppRedirect, request.url));
     }
 
     if (

@@ -39,9 +39,9 @@ export default async function ForYou(props: ForYouProps) {
     }
 
     return (
-        <div className="flex flex-1 justify-center overflow-hidden">
-            <div className="mb-4 mt-14 flex w-full max-w-[1100px] flex-col items-center md:ml-4 md:mr-4">
-                <AggregateFeedComponent posts={posts} userFeed={userFeed} activeTab={activeTab} />
+        <div className="flex min-h-screen w-full flex-1 justify-center overflow-hidden">
+            <div className="mb-6 mt-14 flex w-full max-w-[1100px] flex-col items-center md:ml-4 md:mr-4">
+                <AggregateFeedComponent posts={posts} userFeed={userFeed} activeTab={activeTab} fullWidth={true} />
             </div>
         </div>
     );
