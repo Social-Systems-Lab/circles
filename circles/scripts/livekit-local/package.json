@@ -1,0 +1,23 @@
+{
+    "name": "kamooni-livekit-local",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "start": "powershell.exe -NoProfile -File ./Meeting.ps1 -Globe",
+        "test": "node verify.mjs"
+    },
+    "dependencies": {
+        "@livekit/protocol": "1.56.0",
+        "d3-geo": "3.1.2",
+        "esbuild": "0.28.2",
+        "livekit-client": "2.26.3",
+        "livekit-server-sdk": "2.21.0",
+        "lucide-react": "1.94.0",
+        "playwright": "1.66.1",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "topojson-client": "3.1.0",
+        "world-atlas": "2.0.2",
+        "ws": "8.23.3"
+    }
+}

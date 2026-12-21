@@ -14,6 +14,7 @@ export type EventIcsRouteOverrides = {
 };
 
 export type CircleIcsRouteOverrides = {
+    findOccurrences: (seriesIds: string[]) => Promise<EventOccurrence[]>;
     authenticate: () => Promise<string | undefined>;
     findCircle: (handle: string) => Promise<Circle | null>;
     findEvents: (circleId: string, query: { stage: "open"; endingAtOrAfter: Date; limit: 500 }) => Promise<Event[]>;

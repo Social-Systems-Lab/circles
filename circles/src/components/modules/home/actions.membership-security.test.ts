@@ -367,6 +367,14 @@ test("the sibling profile action accepts safe edits to the owned profile only", 
     assert.deepEqual(state.revalidationOwners, ["profile"]);
 });
 
+test("a LiveKit participant identifier is never a follow target", async () => {
+    const result = await followCircle({ _id: "local-meeting-123", circleType: "user" } as any);
+    assert.equal(result.success, false);
+    assert.deepEqual(state.requested, []);
+    assert.deepEqual(state.added, []);
+    assert.deepEqual(state.lifecycleChecks, []);
+});
+
 test("Secret Circles reject the ordinary follow flow without creating a request", async () => {
     state.circle = { _id: "secret-circle", circleType: "circle", visibility: "secret", isPublic: false };
 

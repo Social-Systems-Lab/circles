@@ -36,7 +36,10 @@ const minioClient = new MinioClient({
     secretKey: process.env.MINIO_ROOT_PASSWORD || "minioadmin",
 });
 
-const bucketName = "circles";
+// Match the storage proxy in the isolated local site. Other deployments retain
+// their existing bucket and policy. The site serves images through Next only.
+const meetingSite = process.env.NODE_ENV === "development" && process.env.KAMOONI_MAP_MEETING === "site";
+const bucketName = meetingSite ? process.env.MINIO_BUCKET || "kamooni-meeting-test" : "circles";
 export const verificationBucketName = process.env.MINIO_VERIFICATION_BUCKET || "circles-verification";
 export const VERIFICATION_STORAGE_SCHEME = "verification-private://";
 
@@ -51,6 +54,7 @@ export const listBuckets = async () => {
 const ensureBucketExists = async () => {
     const exists = await minioClient.bucketExists(bucketName);
     if (!exists) {
+        if (meetingSite) throw new Error("Missing local meeting storage. Restart the site to prepare it.");
         await minioClient.makeBucket(bucketName);
         const policy = {
             Version: "2012-10-17",

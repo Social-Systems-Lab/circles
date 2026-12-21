@@ -1,4 +1,5 @@
-import type { Location } from "@/models/models";
+import { calendarMeetingUrl, configuredMeetingOrigin } from "./event-meeting";
+import type { EventDisplay, Location } from "@/models/models";
 
 // Helpers for ICS formatting
 function pad(n: number): string {
@@ -28,7 +29,7 @@ function addDays(date: Date, days: number): Date {
     return d;
 }
 
-function escapeICS(text: string | undefined): string {
+export function escapeICS(text: string | undefined): string {
     if (!text) return "";
     return text
         .replace(/\\/g, "\\\\")
@@ -54,7 +55,7 @@ function foldLine(line: string): string {
     return folded;
 }
 
-function foldLines(lines: string[]): string {
+export function foldLines(lines: string[]): string {
     return lines.map((l) => foldLine(l)).join("\r\n") + "\r\n";
 }
 
@@ -75,7 +76,36 @@ function slugifyForFilename(s: string): string {
     return base || "event";
 }
 
-export function eventCalendarResponse({
+export function calendarOrigin() {
+    const url = new URL(process.env.CIRCLES_URL || "");
+    if (url.username || url.password || !["http:", "https:"].includes(url.protocol))
+        throw new Error("Invalid calendar origin");
+    return url.origin;
+}
+
+export function calendarEventFields(event: Omit<EventDisplay, "author">, handle: string, id: string) {
+    const eventUrl = new URL(
+        "/circles/" + encodeURIComponent(handle) + "/events/" + encodeURIComponent(id),
+        calendarOrigin(),
+    );
+    const meeting = calendarMeetingUrl(event, configuredMeetingOrigin(process.env));
+    const internal = !!(event.kamooniMeeting && meeting);
+    return {
+        title: event.title,
+        startAt: event.startAt,
+        endAt: event.endAt,
+        allDay: event.allDay,
+        uid: "event-" + id + "@" + eventUrl.hostname,
+        url: internal ? meeting : eventUrl.href,
+        description: [event.description, meeting, internal && eventUrl.href].filter(Boolean).join("\n\n"),
+        location:
+            event.isVirtual && !event.isHybrid
+                ? "Online"
+                : locationToString(event.location) || (event.isHybrid ? "Online" : undefined),
+    };
+}
+
+export function calendarEventLines({
     title,
     description,
     location,
@@ -93,21 +123,12 @@ export function eventCalendarResponse({
     allDay?: boolean;
     uid: string;
     url?: string;
-}): Response {
+}): string[] {
     const dtStamp = toUTCStringBasic(new Date());
     const summary = escapeICS(title);
     const escapedDescription = escapeICS(description);
 
-    const lines: string[] = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//Circles//Events//EN",
-        "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        "BEGIN:VEVENT",
-        `UID:${uid}`,
-        `DTSTAMP:${dtStamp}`,
-    ];
+    const lines: string[] = ["BEGIN:VEVENT", `UID:${uid}`, `DTSTAMP:${dtStamp}`];
 
     if (allDay) {
         // All-day: DTEND is exclusive per RFC 5545, so add one day
@@ -121,11 +142,22 @@ export function eventCalendarResponse({
     lines.push(`SUMMARY:${summary}`);
     if (escapedDescription) lines.push(`DESCRIPTION:${escapedDescription}`);
     if (location) lines.push(`LOCATION:${escapeICS(location)}`);
-    if (url) lines.push(`URL:${url}`);
+    if (url && !/[\r\n]/.test(url)) lines.push(`URL:${url}`);
     lines.push("END:VEVENT");
-    lines.push("END:VCALENDAR");
+    return lines;
+}
 
-    const ics = foldLines(lines);
+export function eventCalendarResponse(fields: Parameters<typeof calendarEventLines>[0]): Response {
+    const { title } = fields;
+    const ics = foldLines([
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Circles//Events//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        ...calendarEventLines(fields),
+        "END:VCALENDAR",
+    ]);
     const filename = `${slugifyForFilename(title)}.ics`;
 
     return new Response(ics, {

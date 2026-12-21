@@ -18,7 +18,7 @@ for (const [sourcePath, fallback] of [
     ["src/components/forms/signup/pending-recovery-form.tsx", "/signup/recover"],
     ["src/components/modules/admin/global-server-settings-form.tsx", "/admin"],
     ["src/components/forms/circle-settings/server-settings-form.tsx", null],
-]) {
+] as const) {
     const source = readFileSync(sourcePath, "utf8");
     const form = source.match(/<form\s[^>]*>/)?.[0] ?? "";
     assert.match(form, /\bmethod="post"/, sourcePath);

@@ -7,12 +7,14 @@ import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
 import { features } from "@/lib/data/constants";
 import { redirect, notFound } from "next/navigation";
 import EventForm from "@/components/modules/events/event-form";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
 
 type PageProps = {
     params: Promise<{ handle: string }>;
 };
 
 export default async function CreateEventPage(props: PageProps) {
+    const localSite = !!configuredMeetingOrigin(process.env);
     const params = await props.params;
     const circleHandle = params.handle;
 
@@ -38,7 +40,7 @@ export default async function CreateEventPage(props: PageProps) {
                 <Button asChild className="mt-4">
                     <Link href={`/circles/${circleHandle}/events`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        Back to Events
+                        {localSite ? "Tillbaka till event" : "Back to Events"}
                     </Link>
                 </Button>
             </div>
@@ -51,14 +53,15 @@ export default async function CreateEventPage(props: PageProps) {
                 <Button asChild variant="ghost" className="mr-2">
                     <Link href={`/circles/${circleHandle}/events`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        Back to Events
+                        {localSite ? "Tillbaka till event" : "Back to Events"}
                     </Link>
                 </Button>
-                <h1 className="text-2xl font-bold">Create Event</h1>
+                <h1 className="text-2xl font-bold">{localSite ? "Skapa event" : "Create Event"}</h1>
             </div>
 
             <div className="p-4">
                 <EventForm
+                    localMeetings={localSite}
                     circleHandle={circleHandle}
                     showCirclePicker
                     initialSelectedCircleId={circle._id?.toString()}

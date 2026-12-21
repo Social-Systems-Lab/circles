@@ -1,66 +1,14 @@
-import { Events } from "@/lib/data/db";
+import { calendarEventFields, calendarEventLines, escapeICS, foldLines } from "@/lib/event-ics";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
+import { eventEndDate, eventEndsOnOrAfter } from "@/lib/event-dates";
+import { expandRecurringOccurrenceDisplays } from "@/lib/event-occurrence";
+import { EventOccurrences, Events } from "@/lib/data/db";
 import { getCircleByHandle, isCirclePublished } from "@/lib/data/circle";
 import { eventHostCircleMatch } from "@/lib/data/event";
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
 import { canReadCircleContent, filterEventsByContentReadPolicy } from "@/lib/data/event-host-read-policy";
-import type { Circle, Event } from "@/models/models";
+import type { Circle, Event, EventOccurrence } from "@/models/models";
 import { getCircleIcsRouteOverrides } from "@/lib/data/ics-route-test-dependencies";
-
-// Helpers for ICS formatting
-function pad(n: number): string {
-    return n < 10 ? `0${n}` : `${n}`;
-}
-
-function toUTCStringBasic(date: Date): string {
-    const y = date.getUTCFullYear();
-    const m = pad(date.getUTCMonth() + 1);
-    const d = pad(date.getUTCDate());
-    const hh = pad(date.getUTCHours());
-    const mm = pad(date.getUTCMinutes());
-    const ss = pad(date.getUTCSeconds());
-    return `${y}${m}${d}T${hh}${mm}${ss}Z`;
-}
-
-function toDateOnly(date: Date): string {
-    const y = date.getUTCFullYear();
-    const m = pad(date.getUTCMonth() + 1);
-    const d = pad(date.getUTCDate());
-    return `${y}${m}${d}`;
-}
-
-function addDays(date: Date, days: number): Date {
-    const d = new Date(date.getTime());
-    d.setUTCDate(d.getUTCDate() + days);
-    return d;
-}
-
-function escapeICS(text: string | undefined): string {
-    if (!text) return "";
-    return text
-        .replace(/\\/g, "\\\\")
-        .replace(/\n/g, "\\n")
-        .replace(/\r/g, "\\n")
-        .replace(/,/g, "\\,")
-        .replace(/;/g, "\\;");
-}
-
-// RFC 5545 line folding at 75 octets (approximate by characters here)
-function foldLine(line: string): string {
-    const max = 75;
-    if (line.length <= max) return line;
-    const parts: string[] = [];
-    let i = 0;
-    while (i < line.length) {
-        const chunk = line.slice(i, i + max);
-        parts.push(i === 0 ? chunk : ` ${chunk}`);
-        i += max;
-    }
-    return parts.join("\r\n");
-}
-
-function foldLines(lines: string[]): string {
-    return lines.map((l) => foldLine(l)).join("\r\n") + "\r\n";
-}
 
 function slugifyForFilename(s: string): string {
     const base = s
@@ -76,6 +24,7 @@ type CircleIcsDependencies = {
     authenticate: typeof getAuthenticatedUserDid;
     findCircle: (handle: string) => Promise<Circle | null>;
     findEvents: (circleId: string, query: { stage: "open"; endingAtOrAfter: Date; limit: 500 }) => Promise<Event[]>;
+    findOccurrences: (seriesIds: string[]) => Promise<EventOccurrence[]>;
     circlePolicyDependencies?: Parameters<typeof canReadCircleContent>[2];
     contentPolicyDependencies?: Parameters<typeof filterEventsByContentReadPolicy>[2];
 };
@@ -83,19 +32,35 @@ type CircleIcsDependencies = {
 const defaultDependencies: CircleIcsDependencies = {
     authenticate: getAuthenticatedUserDid,
     findCircle: getCircleByHandle,
-    findEvents: async (circleId, query) =>
-        Events.find({
+    findOccurrences: async (seriesIds) => EventOccurrences.find({ seriesId: { $in: seriesIds } }).toArray(),
+    findEvents: async (circleId, query) => {
+        const upcoming = await Events.find({
             ...eventHostCircleMatch(circleId),
             stage: query.stage,
-            endAt: { $gte: query.endingAtOrAfter },
+            $and: [eventEndsOnOrAfter(query.endingAtOrAfter)],
         })
             .sort({ startAt: 1 })
             .limit(query.limit)
-            .toArray(),
+            .toArray();
+        if (!configuredMeetingOrigin(process.env)) return upcoming;
+        // A series may still have future dates after its first occurrence has ended.
+        const continuing = await Events.find({
+            ...eventHostCircleMatch(circleId),
+            stage: query.stage,
+            endAt: { $lt: query.endingAtOrAfter },
+            $nor: [eventEndsOnOrAfter(query.endingAtOrAfter)],
+            kamooniMeeting: true,
+            "recurrence.frequency": { $exists: true },
+        })
+            .sort({ startAt: -1 })
+            .limit(query.limit)
+            .toArray();
+        return [...upcoming, ...continuing];
+    },
 };
 
 function createCircleIcsGetHandler(dependencies: CircleIcsDependencies = defaultDependencies) {
-    return async function GET(req: Request, ctx: { params: Promise<{ handle: string }> }): Promise<Response> {
+    return async function GET(_req: Request, ctx: { params: Promise<{ handle: string }> }): Promise<Response> {
         try {
             const deps = { ...dependencies, ...getCircleIcsRouteOverrides() };
             const { handle } = await ctx.params;
@@ -128,8 +93,6 @@ function createCircleIcsGetHandler(dependencies: CircleIcsDependencies = default
                 deps.contentPolicyDependencies,
             );
 
-            const origin = new URL(req.url).origin;
-            const hostname = new URL(origin).hostname;
             const calName = `${circle.name || circle.handle || "Circle"} Events`;
             const calDesc = `Upcoming events for ${circle.name || circle.handle || "this circle"} on Circles`;
 
@@ -143,51 +106,33 @@ function createCircleIcsGetHandler(dependencies: CircleIcsDependencies = default
                 `X-WR-CALDESC:${escapeICS(calDesc)}`,
             ];
 
-            const dtStamp = toUTCStringBasic(new Date());
-
-            for (const ev of events) {
-                const isAllDay = !!ev.allDay;
-                const uid = `event-${String(ev._id)}@${hostname}`;
-                const summary = escapeICS(ev.title);
-                const description = escapeICS(ev.description);
-                const eventUrl = `${origin}/circles/${handle}/events/${String(ev._id)}`;
-
-                lines.push("BEGIN:VEVENT");
-                lines.push(`UID:${uid}`);
-                lines.push(`DTSTAMP:${dtStamp}`);
-
-                if (isAllDay) {
-                    lines.push(`DTSTART;VALUE=DATE:${toDateOnly(new Date(ev.startAt))}`);
-                    lines.push(`DTEND;VALUE=DATE:${toDateOnly(addDays(new Date(ev.endAt), 1))}`);
-                } else {
-                    lines.push(`DTSTART:${toUTCStringBasic(new Date(ev.startAt))}`);
-                    lines.push(`DTEND:${toUTCStringBasic(new Date(ev.endAt))}`);
+            const local = configuredMeetingOrigin(process.env);
+            const series = events.filter((event) => local && event.kamooniMeeting && event.recurrence);
+            const states = series.length ? await deps.findOccurrences(series.map((event) => String(event._id))) : [];
+            const entries = events.flatMap((event): (Event & { occurrenceId?: string })[] => {
+                if (!local || !event.kamooniMeeting || !event.recurrence) return [event];
+                const start = new Date(event.startAt);
+                const duration = Math.max(0, +(eventEndDate(event) ?? start) - +start);
+                // Bound infinite rules. Keep a distant first date already in the feed.
+                const range = { from: new Date(+now - duration), to: new Date(Math.max(+start, +now + 90 * 86400000)) };
+                return expandRecurringOccurrenceDisplays(
+                    { ...event, recurrence: event.recurrence },
+                    range,
+                    states.filter((state) => state.seriesId === String(event._id)),
+                ).filter((item) => !item.isOccurrenceCancelled);
+            });
+            for (const event of entries.sort((a, b) => +new Date(a.startAt) - +new Date(b.startAt)).slice(0, 500)) {
+                const id = event.occurrenceId ?? String(event._id);
+                const fields = calendarEventFields(event, handle, id);
+                // The aggregate feed has never exported precise map coordinates.
+                if (event.location && (!event.isVirtual || event.isHybrid)) {
+                    const { street, city, region, country } = event.location;
+                    fields.location =
+                        [street, city, region, country].filter(Boolean).join(", ") ||
+                        (event.isHybrid ? "Online" : undefined);
                 }
-
-                lines.push(`SUMMARY:${summary}`);
-                if (description) lines.push(`DESCRIPTION:${description}`);
-
-                // Virtual URL as URL (if available)
-                if (ev.virtualUrl) lines.push(`URL:${escapeICS(ev.virtualUrl)}`);
-                // Canonical URL to event page (always include)
-                lines.push(`URL:${escapeICS(eventUrl)}`);
-
-                // Location (prefer "Online" for virtual)
-                if (ev.isVirtual) {
-                    lines.push("LOCATION:Online");
-                } else if (ev.location) {
-                    const parts = [
-                        ev.location.street,
-                        ev.location.city,
-                        ev.location.region,
-                        ev.location.country,
-                    ].filter(Boolean);
-                    lines.push(`LOCATION:${escapeICS(parts.join(", "))}`);
-                }
-
-                lines.push("END:VEVENT");
+                lines.push(...calendarEventLines(fields));
             }
-
             lines.push("END:VCALENDAR");
 
             const ics = foldLines(lines);

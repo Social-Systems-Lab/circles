@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useLocalMeetings } from "./use-event-join";
+import EventAttendanceOptions from "./event-attendance-options";
+import { initialAttendance, eventStart } from "./event-attendance";
 import { useRouter } from "next/navigation";
 import { createEventAction, getEventHostCirclesAction, updateEventAction } from "@/app/circles/[handle]/events/actions";
 import { Circle, EventDisplay, Location, Media } from "@/models/models";
@@ -20,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { resolveEventCreationCapability, type EventHostCircleOption } from "@/lib/event-publish-capability";
 
 type Props = {
+    localMeetings?: boolean;
     circleHandle?: string; // optional, can come from context or picker
     event?: EventDisplay | null;
     showCirclePicker?: boolean;
@@ -56,6 +60,7 @@ import { CreatableItemDetail, creatableItemsList } from "@/components/global-cre
 import { CirclePicture } from "@/components/modules/circles/circle-picture";
 
 export default function EventForm({
+    localMeetings,
     circleHandle,
     event,
     showCirclePicker,
@@ -63,7 +68,6 @@ export default function EventForm({
     canPublish,
     initialNoticeboardShared,
 }: Props) {
-    console.log("EventForm mounted/updated. Event recurrence:", event?.recurrence);
     const [selectedCircle, setSelectedCircle] = useState<string | undefined>(circleHandle);
     const [selectedCircleId, setSelectedCircleId] = useState<string | undefined>(
         initialSelectedCircleId || event?.circleId,
@@ -75,8 +79,17 @@ export default function EventForm({
 
     const [title, setTitle] = useState(event?.title || "");
     const [description, setDescription] = useState(event?.description || "");
-    const [isVirtual, setIsVirtual] = useState<boolean>(!!event?.isVirtual);
-    const [isHybrid, setIsHybrid] = useState<boolean>(!!event?.isHybrid);
+    // Full pages use the same server snapshot as their heading. The global dialog opens in the active layout.
+    const layoutMeetings = useLocalMeetings();
+    const localSite = localMeetings ?? layoutMeetings;
+    const text = (sv: string, en: string) => (localSite ? sv : en);
+    const [attendance, setAttendance] = useState(() => initialAttendance(event));
+    const [allowGuests, setAllowGuests] = useState(event?.allowMeetingGuests === true);
+    const [virtual, setIsVirtual] = useState(!!event?.isVirtual);
+    const [hybrid, setIsHybrid] = useState(!!event?.isHybrid);
+    const isVirtual = localSite ? attendance.mode === "video" : virtual;
+    const isHybrid = localSite ? attendance.mode === "hybrid" : hybrid;
+    const localVideo = localSite && (isVirtual || isHybrid) && attendance.provider === "kamooni";
     const [virtualUrl, setVirtualUrl] = useState<string>(event?.virtualUrl || "");
     const [allDay, setAllDay] = useState<boolean>(!!event?.allDay);
     const [capacity, setCapacity] = useState<string>(event?.capacity ? String(event.capacity) : "");
@@ -172,13 +185,13 @@ export default function EventForm({
     };
 
     useEffect(() => {
-        if (allDay) return;
+        if (allDay || !startDate || !startTime) return;
 
         // Only auto-sync when user changed start fields and end hasn't been manually edited
         if (!startDirty || endDirty) return;
 
         const [h, m] = startTime.split(":").map(Number);
-        const newStart = setMinutes(setHours(new Date(startDate), h), m);
+        const newStart = setMinutes(setHours(new Date(startDate + "T00:00"), h), m);
         const newEnd = addHours(newStart, 1);
 
         setEndDate(formatDate(newEnd));
@@ -263,8 +276,11 @@ export default function EventForm({
     const submitEvent = (submitStage: "draft" | "review" | "open" | "preserve") => {
         if (submitStage === "open" && !canDirectPublish) {
             toast({
-                title: "Not allowed",
-                description: "You do not have permission to publish this event.",
+                title: text("Behörighet saknas", "Not allowed"),
+                description: text(
+                    "Du har inte behörighet att publicera eventet.",
+                    "You do not have permission to publish this event.",
+                ),
                 variant: "destructive",
             });
             return;
@@ -272,13 +288,17 @@ export default function EventForm({
 
         // Basic client checks
         if (!title || !description) {
-            toast({ title: "Validation", description: "Title and description are required.", variant: "destructive" });
+            toast({
+                title: text("Kontrollera formuläret", "Validation"),
+                description: text("Ange titel och beskrivning.", "Title and description are required."),
+                variant: "destructive",
+            });
             return;
         }
         if (!startDate || !endDate || (!allDay && (!startTime || !endTime))) {
             toast({
-                title: "Validation",
-                description: "Start and end date and time are required.",
+                title: text("Kontrollera formuläret", "Validation"),
+                description: text("Ange start- och sluttid samt datum.", "Start and end date and time are required."),
                 variant: "destructive",
             });
             return;
@@ -286,8 +306,8 @@ export default function EventForm({
 
         if (!selectedCircle) {
             toast({
-                title: "Validation",
-                description: "Please select a profile or circle.",
+                title: text("Kontrollera formuläret", "Validation"),
+                description: text("Välj en profil eller cirkel.", "Please select a profile or circle."),
                 variant: "destructive",
             });
             return;
@@ -314,20 +334,22 @@ export default function EventForm({
                     }
                 }
 
-                if (location) {
+                if (location && !(localSite && isVirtual)) {
                     fd.set("location", JSON.stringify(location));
                 }
 
                 fd.set("isVirtual", isVirtual ? "on" : "");
                 fd.set("isHybrid", isHybrid ? "on" : "");
-                if (virtualUrl) fd.set("virtualUrl", virtualUrl);
+                if (localVideo) fd.set("kamooniMeeting", "on");
+                else if (virtualUrl && (!localSite || isVirtual || isHybrid)) fd.set("virtualUrl", virtualUrl);
+                if (localVideo && !isPrivate && allowGuests) fd.set("allowMeetingGuests", "on");
 
-                const finalStart = allDay ? new Date(startDate) : new Date(`${startDate}T${startTime}`);
+                const finalStart = eventStart(startDate, startTime, allDay);
                 const finalEnd = allDay ? new Date(endDate) : new Date(`${endDate}T${endTime}`);
 
                 fd.set("startAt", finalStart.toISOString());
                 fd.set("endAt", finalEnd.toISOString());
-                fd.set("allDay", allDay ? "on" : "");
+                fd.set("allDay", allDay ? "on" : localSite ? "false" : "");
                 if (capacity) fd.set("capacity", capacity);
                 fd.set("visibility", isPrivate ? "private" : "public");
 
@@ -354,12 +376,18 @@ export default function EventForm({
                     : await createEventAction(selectedCircle, fd);
 
                 if (result.success) {
-                    const message = result.message || (event ? "Event updated." : "Event created.");
+                    const message = localSite
+                        ? event
+                            ? "Eventet har uppdaterats."
+                            : "Eventet har skapats."
+                        : result.message || (event ? "Event updated." : "Event created.");
                     toast({
                         title:
-                            result.searchIndexWarning || result.noticeboardSyncFailed ? "Saved with warnings" : "Success",
+                            result.searchIndexWarning || result.noticeboardSyncFailed
+                                ? text("Sparat med varningar", "Saved with warnings")
+                                : text("Sparat", "Success"),
                         description: result.searchIndexWarning
-                            ? `${message} The search index could not be refreshed.`
+                            ? `${message} ${text("Sökindexet kunde inte uppdateras.", "The search index could not be refreshed.")}`
                             : message,
                     });
                     if (!event && result.eventId) {
@@ -370,14 +398,18 @@ export default function EventForm({
                     router.refresh();
                 } else {
                     toast({
-                        title: "Error",
-                        description: result.message || "Failed to save event",
+                        title: text("Fel", "Error"),
+                        description: result.message || text("Kunde inte spara eventet", "Failed to save event"),
                         variant: "destructive",
                     });
                 }
             } catch (err) {
                 console.error(err);
-                toast({ title: "Error", description: "Failed to save event", variant: "destructive" });
+                toast({
+                    title: text("Fel", "Error"),
+                    description: text("Kunde inte spara eventet", "Failed to save event"),
+                    variant: "destructive",
+                });
             }
         });
     };
@@ -391,12 +423,13 @@ export default function EventForm({
                         onCircleSelected={handleCircleSelected}
                         initialSelectedCircleId={initialSelectedCircleId}
                         showModuleEnableMessage={false}
+                        locale={localSite ? "sv" : "en"}
                     />
                 </div>
             )}
             {eligibleHostCircles.length > 0 && (
                 <div className="rounded-lg border p-4">
-                    <Label className="text-sm font-medium">Primary host circle</Label>
+                    <Label className="text-sm font-medium">{text("Huvudarrangör", "Primary host circle")}</Label>
                     {(() => {
                         const eventCircle = event?.circle;
                         const primaryCircle =
@@ -414,7 +447,7 @@ export default function EventForm({
                                         <span className="min-w-0 flex-1 truncate">
                                             {primaryCircle.name || primaryCircle.handle}
                                         </span>
-                                        <span className="text-xs text-muted-foreground">Locked</span>
+                                        <span className="text-xs text-muted-foreground">{text("Låst", "Locked")}</span>
                                     </div>
                                 )}
                                 {additionalHostCircles.length > 0 && (
@@ -425,8 +458,8 @@ export default function EventForm({
                                         onClick={() => setShowAdditionalHosts((value) => !value)}
                                     >
                                         {showAdditionalHosts
-                                            ? "Hide additional host circles"
-                                            : "Add additional host circles"}
+                                            ? text("Dölj medarrangörer", "Hide additional host circles")
+                                            : text("Lägg till medarrangörer", "Add additional host circles")}
                                     </Button>
                                 )}
                                 {showAdditionalHosts && additionalHostCircles.length > 0 && (
@@ -459,15 +492,21 @@ export default function EventForm({
                     })()}
                 </div>
             )}
-            <div className="grid gap-6 md:grid-cols-2">
+            <div
+                className={
+                    localSite
+                        ? "grid min-w-0 gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(16rem,1fr)]"
+                        : "grid gap-6 md:grid-cols-2"
+                }
+            >
                 <div className="space-y-4">
                     <div>
-                        <Label htmlFor="title">Title</Label>
+                        <Label htmlFor="title">{text("Titel", "Title")}</Label>
                         <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} required />
                     </div>
 
                     <div>
-                        <Label htmlFor="description">Description</Label>
+                        <Label htmlFor="description">{text("Beskrivning", "Description")}</Label>
                         <div className="mb-2 flex items-center gap-1 rounded-md border bg-gray-50 p-1">
                             <Button
                                 type="button"
@@ -475,7 +514,7 @@ export default function EventForm({
                                 size="sm"
                                 className="h-8 w-8 p-0"
                                 onClick={() => insertMarkdown("**", "**")}
-                                title="Bold"
+                                title={text("Fetstil", "Bold")}
                             >
                                 <Bold className="h-4 w-4" />
                             </Button>
@@ -485,7 +524,7 @@ export default function EventForm({
                                 size="sm"
                                 className="h-8 w-8 p-0"
                                 onClick={() => insertMarkdown("*", "*")}
-                                title="Italic"
+                                title={text("Kursiv", "Italic")}
                             >
                                 <Italic className="h-4 w-4" />
                             </Button>
@@ -496,7 +535,7 @@ export default function EventForm({
                                 size="sm"
                                 className="h-8 w-8 p-0"
                                 onClick={() => insertMarkdown("- ")}
-                                title="List"
+                                title={text("Lista", "List")}
                             >
                                 <List className="h-4 w-4" />
                             </Button>
@@ -506,7 +545,7 @@ export default function EventForm({
                                 size="sm"
                                 className="h-8 w-8 p-0"
                                 onClick={() => insertMarkdown("[", "](url)")}
-                                title="Link"
+                                title={text("Länk", "Link")}
                             >
                                 <LinkIcon className="h-4 w-4" />
                             </Button>
@@ -517,7 +556,7 @@ export default function EventForm({
                                 size="sm"
                                 className="h-8 w-8 p-0"
                                 onClick={() => insertMarkdown("# ")}
-                                title="Heading 1"
+                                title={text("Rubrik 1", "Heading 1")}
                             >
                                 <Heading1 className="h-4 w-4" />
                             </Button>
@@ -527,7 +566,7 @@ export default function EventForm({
                                 size="sm"
                                 className="h-8 w-8 p-0"
                                 onClick={() => insertMarkdown("## ")}
-                                title="Heading 2"
+                                title={text("Rubrik 2", "Heading 2")}
                             >
                                 <Heading2 className="h-4 w-4" />
                             </Button>
@@ -542,9 +581,9 @@ export default function EventForm({
                         />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-2 gap-4 [&>*]:min-w-0">
                         <div>
-                            <Label>Start Date</Label>
+                            <Label>{text("Startdatum", "Start Date")}</Label>
                             <Input
                                 type="date"
                                 value={startDate}
@@ -556,7 +595,7 @@ export default function EventForm({
                         </div>
                         {!allDay && (
                             <div>
-                                <Label>Start Time</Label>
+                                <Label>{text("Starttid", "Start Time")}</Label>
                                 <TimePicker
                                     value={startTime}
                                     onChange={(val) => {
@@ -568,10 +607,10 @@ export default function EventForm({
                         )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-2 gap-4 [&>*]:min-w-0">
                         {!isRecurring && (
                             <div>
-                                <Label>End Date</Label>
+                                <Label>{text("Slutdatum", "End Date")}</Label>
                                 <Input
                                     type="date"
                                     value={endDate}
@@ -584,7 +623,7 @@ export default function EventForm({
                         )}
                         {!allDay && (
                             <div>
-                                <Label>End Time</Label>
+                                <Label>{text("Sluttid", "End Time")}</Label>
                                 <TimePicker
                                     value={endTime}
                                     onChange={(val) => {
@@ -598,19 +637,21 @@ export default function EventForm({
 
                     <div className="flex items-center gap-2">
                         <Switch id="allDay" checked={allDay} onCheckedChange={setAllDay} />
-                        <Label htmlFor="allDay">All day</Label>
+                        <Label htmlFor="allDay">{text("Hela dagen", "All day")}</Label>
                     </div>
 
-                    <div className="grid gap-4 sm:grid-cols-2">
-                        <div className="flex items-center gap-2">
-                            <Switch id="isVirtual" checked={isVirtual} onCheckedChange={setIsVirtual} />
-                            <Label htmlFor="isVirtual">Virtual</Label>
+                    {!localSite && (
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            <div className="flex items-center gap-2">
+                                <Switch id="isVirtual" checked={isVirtual} onCheckedChange={setIsVirtual} />
+                                <Label htmlFor="isVirtual">Virtual</Label>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <Switch id="isHybrid" checked={isHybrid} onCheckedChange={setIsHybrid} />
+                                <Label htmlFor="isHybrid">Hybrid</Label>
+                            </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                            <Switch id="isHybrid" checked={isHybrid} onCheckedChange={setIsHybrid} />
-                            <Label htmlFor="isHybrid">Hybrid</Label>
-                        </div>
-                    </div>
+                    )}
 
                     <div className="space-y-4 rounded-lg border p-4">
                         <div className="flex items-center gap-2">
@@ -632,15 +673,15 @@ export default function EventForm({
                                 }}
                             />
                             <Label htmlFor="isRecurring" className="font-medium">
-                                Recurring meeting
+                                {text("Återkommande event", "Recurring meeting")}
                             </Label>
                         </div>
 
                         {isRecurring && (
-                            <div className="grid gap-4 pl-6 pt-2">
-                                <div className="grid grid-cols-2 gap-4">
+                            <div className="grid gap-4 pt-2 sm:pl-6">
+                                <div className="grid grid-cols-2 gap-4 [&>*]:min-w-0">
                                     <div className="space-y-2">
-                                        <Label>Recurrence</Label>
+                                        <Label>{text("Upprepning", "Recurrence")}</Label>
                                         <Select
                                             value={recurrenceFreq}
                                             onValueChange={(val) => setRecurrenceFreq(val as any)}
@@ -649,15 +690,17 @@ export default function EventForm({
                                                 <SelectValue />
                                             </SelectTrigger>
                                             <SelectContent>
-                                                <SelectItem value="daily">Daily</SelectItem>
-                                                <SelectItem value="weekly">Weekly</SelectItem>
-                                                <SelectItem value="monthly">Monthly</SelectItem>
-                                                <SelectItem value="yearly">Yearly</SelectItem>
+                                                <SelectItem value="daily">{text("Dagligen", "Daily")}</SelectItem>
+                                                <SelectItem value="weekly">{text("Varje vecka", "Weekly")}</SelectItem>
+                                                <SelectItem value="monthly">
+                                                    {text("Varje månad", "Monthly")}
+                                                </SelectItem>
+                                                <SelectItem value="yearly">{text("Årligen", "Yearly")}</SelectItem>
                                             </SelectContent>
                                         </Select>
                                     </div>
                                     <div className="space-y-2">
-                                        <Label>Repeat every</Label>
+                                        <Label>{text("Intervall", "Repeat every")}</Label>
                                         <div className="flex items-center gap-2">
                                             <Input
                                                 type="number"
@@ -667,19 +710,19 @@ export default function EventForm({
                                             />
                                             <span className="text-sm text-muted-foreground">
                                                 {recurrenceFreq === "daily"
-                                                    ? "day(s)"
+                                                    ? text("dag(ar)", "day(s)")
                                                     : recurrenceFreq === "weekly"
-                                                      ? "week(s)"
+                                                      ? text("vecka/veckor", "week(s)")
                                                       : recurrenceFreq === "monthly"
-                                                        ? "month(s)"
-                                                        : "year(s)"}
+                                                        ? text("månad(er)", "month(s)")
+                                                        : text("år", "year(s)")}
                                             </span>
                                         </div>
                                     </div>
                                 </div>
 
                                 <div className="space-y-2">
-                                    <Label>End Date</Label>
+                                    <Label>{text("Slutdatum", "End Date")}</Label>
                                     <div className="flex flex-col gap-2">
                                         <div className="flex items-center gap-2">
                                             <div
@@ -698,7 +741,7 @@ export default function EventForm({
                                                 className="cursor-pointer font-normal"
                                                 onClick={() => setRecurrenceEndMode("date")}
                                             >
-                                                By
+                                                {text("Senast", "By")}
                                             </Label>
                                             <Input
                                                 type="date"
@@ -725,7 +768,7 @@ export default function EventForm({
                                                 className="cursor-pointer font-normal"
                                                 onClick={() => setRecurrenceEndMode("count")}
                                             >
-                                                After
+                                                {text("Efter", "After")}
                                             </Label>
                                             <Input
                                                 type="number"
@@ -735,7 +778,9 @@ export default function EventForm({
                                                 onChange={(e) => setRecurrenceCount(e.target.value)}
                                                 className="w-20"
                                             />
-                                            <span className="text-sm text-muted-foreground">occurrences</span>
+                                            <span className="text-sm text-muted-foreground">
+                                                {text("tillfällen", "occurrences")}
+                                            </span>
                                         </div>
                                     </div>
                                 </div>
@@ -743,26 +788,46 @@ export default function EventForm({
                         )}
                     </div>
 
-                    {isVirtual && (
-                        <div>
-                            <Label htmlFor="virtualUrl">Virtual URL</Label>
-                            <Input
-                                id="virtualUrl"
-                                type="url"
-                                placeholder="https://meet.example.com/..."
-                                value={virtualUrl}
-                                onChange={(e) => setVirtualUrl(e.target.value)}
-                            />
-                        </div>
+                    {localSite ? (
+                        <EventAttendanceOptions
+                            mode={attendance.mode}
+                            onMode={(mode) => setAttendance((previous) => ({ ...previous, mode }))}
+                            provider={attendance.provider}
+                            onProvider={(provider) => setAttendance((previous) => ({ ...previous, provider }))}
+                            url={virtualUrl}
+                            onUrl={setVirtualUrl}
+                            startDate={startDate}
+                            startTime={startTime}
+                            recurring={isRecurring}
+                            allDay={allDay}
+                            hasSavedPlace={!!event?.location}
+                        >
+                            <LocationPicker value={location} onChange={setLocation} compact locale="sv" />
+                        </EventAttendanceOptions>
+                    ) : (
+                        isVirtual && (
+                            <div>
+                                <Label htmlFor="virtualUrl">Virtual URL</Label>
+                                <Input
+                                    id="virtualUrl"
+                                    type="url"
+                                    placeholder="https://meet.example.com/..."
+                                    value={virtualUrl}
+                                    onChange={(e) => setVirtualUrl(e.target.value)}
+                                />
+                            </div>
+                        )
                     )}
 
                     <div>
-                        <Label htmlFor="capacity">Capacity (optional)</Label>
+                        <Label htmlFor="capacity">
+                            {text("Max antal deltagare (valfritt)", "Capacity (optional)")}
+                        </Label>
                         <Input
                             id="capacity"
                             type="number"
                             inputMode="numeric"
-                            placeholder="e.g., 50"
+                            placeholder={text("Till exempel 50", "e.g., 50")}
                             value={capacity}
                             onChange={(e) => setCapacity(e.target.value)}
                         />
@@ -770,12 +835,27 @@ export default function EventForm({
 
                     <div className="flex items-center gap-2">
                         <Switch id="isPrivate" checked={isPrivate} onCheckedChange={setIsPrivate} />
-                        <Label htmlFor="isPrivate">Private event</Label>
+                        <Label htmlFor="isPrivate">{text("Privat event", "Private event")}</Label>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                        Private events are visible only to the creator and invited participants.
+                        {text(
+                            "Bara du och de inbjudna kan se eventet.",
+                            "Private events are visible only to the creator and invited participants.",
+                        )}
                     </p>
 
+                    {localVideo && !isPrivate && (
+                        <div className="flex items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50/50 p-4">
+                            <Switch id="allowMeetingGuests" checked={allowGuests} onCheckedChange={setAllowGuests} />
+                            <div>
+                                <Label htmlFor="allowMeetingGuests">Tillåt gäster utan konto</Label>
+                                <p className="mt-1 text-sm text-muted-foreground">
+                                    När eventet är offentligt kan alla med länken delta i det pågående mötet.
+                                    Värden kan stänga av anonym visning.
+                                </p>
+                            </div>
+                        </div>
+                    )}
                     <div className="rounded-lg border p-4">
                         <div className="flex items-start gap-3">
                             <Checkbox
@@ -784,9 +864,14 @@ export default function EventForm({
                                 onCheckedChange={(checked) => setPublishToNoticeboard(Boolean(checked))}
                             />
                             <div className="space-y-1">
-                                <Label htmlFor="publishToNoticeboard">Share this event on the Noticeboard</Label>
+                                <Label htmlFor="publishToNoticeboard">
+                                    {text("Dela eventet på anslagstavlan", "Share this event on the Noticeboard")}
+                                </Label>
                                 <p className="text-sm text-muted-foreground">
-                                    Create or update one linked Noticeboard post for this event.
+                                    {text(
+                                        "Skapar eller uppdaterar ett inlägg med en länk till eventet.",
+                                        "Create or update one linked Noticeboard post for this event.",
+                                    )}
                                 </p>
                             </div>
                         </div>
@@ -795,46 +880,64 @@ export default function EventForm({
 
                 <div className="space-y-4">
                     <div>
-                        <Label>Images</Label>
-                        <MultiImageUploader initialImages={event?.images || []} onChange={handleImagesChange} />
+                        <Label>{text("Bilder", "Images")}</Label>
+                        <MultiImageUploader
+                            locale={localSite ? "sv" : "en"}
+                            initialImages={event?.images || []}
+                            onChange={handleImagesChange}
+                        />
                     </div>
 
-                    <div>
-                        <Label htmlFor="location">Location</Label>
-                        <LocationPicker value={location} onChange={(val) => setLocation(val)} compact />
-                        <p className="mt-1 text-xs text-muted-foreground">
-                            Set the event location. For online events, toggle &quot;Virtual&quot; above.
-                        </p>
-                    </div>
+                    {!localSite && (
+                        <div>
+                            <Label htmlFor="location">Location</Label>
+                            <LocationPicker value={location} onChange={(val) => setLocation(val)} compact />
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                Set the event location. For online events, toggle &quot;Virtual&quot; above.
+                            </p>
+                        </div>
+                    )}
                 </div>
             </div>
 
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
                 {event?.stage === "draft" || !event ? (
                     <Button
                         type="button"
-                        disabled={isPending || (!event && !canSubmitCreation)}
+                        disabled={isPending || (!event && !canSubmitCreation) || (localSite && !selectedCircle)}
                         onClick={() => submitEvent("draft")}
                     >
-                        {isPending ? "Saving..." : event ? "Save draft" : "Save as draft"}
+                        {isPending
+                            ? text("Sparar…", "Saving...")
+                            : event
+                              ? text("Spara utkast", "Save draft")
+                              : text("Spara som utkast", "Save as draft")}
                     </Button>
                 ) : (
                     <Button type="button" disabled={isPending} onClick={() => submitEvent("preserve")}>
-                        {isPending ? "Saving..." : "Save changes"}
+                        {isPending ? text("Sparar…", "Saving...") : text("Spara ändringar", "Save changes")}
                     </Button>
                 )}
                 {canDirectPublish && (event?.stage === "draft" || !event) && (
-                    <Button type="button" disabled={isPending} onClick={() => submitEvent("open")}>
-                        {isPending ? "Saving..." : "Publish"}
+                    <Button
+                        type="button"
+                        disabled={isPending || (localSite && !selectedCircle)}
+                        onClick={() => submitEvent("open")}
+                    >
+                        {isPending ? text("Sparar…", "Saving...") : text("Publicera", "Publish")}
                     </Button>
                 )}
                 {canSubmitForReview && (
-                    <Button type="button" disabled={isPending} onClick={() => submitEvent("review")}>
-                        {isPending ? "Saving..." : "Submit for review"}
+                    <Button
+                        type="button"
+                        disabled={isPending || (localSite && !selectedCircle)}
+                        onClick={() => submitEvent("review")}
+                    >
+                        {isPending ? text("Sparar…", "Saving...") : text("Skicka för granskning", "Submit for review")}
                     </Button>
                 )}
                 <Button type="button" variant="outline" onClick={() => router.back()}>
-                    Cancel
+                    {text("Avbryt", "Cancel")}
                 </Button>
             </div>
         </form>

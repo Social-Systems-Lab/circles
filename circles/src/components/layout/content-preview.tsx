@@ -4,7 +4,10 @@ import React, { useEffect } from "react";
 import { useAtom } from "jotai";
 import { Button } from "@/components/ui/button";
 import { contentPreviewAtom, imageGalleryAtom, userAtom } from "@/lib/data/atoms";
+import { ProfileMeetingInvite } from "@/components/modules/events/meeting-invitations";
+import { getMeetingProfileAction } from "@/app/dev/meeting/profile";
 import Image from "next/image";
+import Link from "next/link";
 import { FaUsers } from "react-icons/fa6";
 import { useRouter } from "next/navigation";
 import InviteButton from "../modules/home/invite-button";
@@ -68,7 +71,36 @@ type CirclePreviewProps = {
     circle: WithMetric<Circle>;
     circleType: string;
 };
-export const CirclePreview = ({ circle, circleType }: CirclePreviewProps) => {
+function MeetingProfilePreview({ circle }: Pick<CirclePreviewProps, "circle">) {
+    const [viewer] = useAtom(userAtom);
+    const [profile, setProfile] = React.useState<Awaited<ReturnType<typeof getMeetingProfileAction>>>(null);
+    const handle = circle.handle;
+    useEffect(() => {
+        if (!viewer?._id || !handle) return;
+        let current = true;
+        getMeetingProfileAction(handle)
+            .then((result) => {
+                if (current && result?.handle === handle) setProfile(result);
+            })
+            .catch(() => {
+                // Keep the read-only meeting card and profile link on failure.
+            });
+        return () => {
+            current = false;
+        };
+    }, [viewer?._id, handle]);
+    return <CirclePreview circle={circle} circleType="user" actionProfile={profile ?? undefined} />;
+}
+
+export const CirclePreview = ({
+    circle,
+    circleType,
+    actionProfile,
+}: CirclePreviewProps & {
+    actionProfile?: Awaited<ReturnType<typeof getMeetingProfileAction>>;
+}) => {
+    const meetingProfile = circle._id?.startsWith("local-meeting-");
+    const target = meetingProfile ? actionProfile : circle;
     const router = useRouter();
     const memberCount = circle?.members ? (circleType === "user" ? circle.members - 1 : circle.members) : 0;
     const [, setImageGallery] = useAtom(imageGalleryAtom); // Keep for profile picture click
@@ -102,7 +134,7 @@ export const CirclePreview = ({ circle, circleType }: CirclePreviewProps) => {
     return (
         <>
             {/* Replace static Image with ImageCarousel */}
-            <div className="relative h-[270px] w-full">
+            <div className={meetingProfile ? "relative h-[155px] w-full" : "relative h-[270px] w-full"}>
                 <ImageCarousel
                     images={carouselImages}
                     options={{ loop: carouselImages.length > 1 }}
@@ -114,54 +146,79 @@ export const CirclePreview = ({ circle, circleType }: CirclePreviewProps) => {
                     <Indicators metrics={circle.metrics} className="absolute left-2 top-2 z-10" content={circle} /> // Added z-10
                 )}
 
-                {user && circleType === "user" && circle._id !== user?._id && (
+                {target && user && circleType === "user" && target._id !== user._id && (
                     <div className="absolute bottom-[10px] left-2 flex flex-row">
-                        <MessageButton circle={circle as Circle} renderCompact={false} />
+                        <MessageButton circle={target as Circle} renderCompact={false} />
                     </div>
                 )}
             </div>
             <div className="flex flex-1 flex-col">
                 <div className="relative flex justify-center">
-                    <div className="absolute left-1 top-1 flex w-[100px]">
-                        <Button
-                            variant="outline"
-                            className="m-2 w-full"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                setContentPreview(undefined);
-                                window.setTimeout(() => {
-                                    router.push(getCircleDefaultPath(circle));
-                                }, closeDelayMs);
-                            }}
-                        >
-                            Open
-                        </Button>
-                    </div>
-                    <div className="absolute bottom-[-45px] right-2 flex flex-row gap-1">
-                        {circle.visibility !== "secret" && (
-                            <InviteButton circle={circle as Circle} renderCompact={true} />
-                        )}
-                        {user && <FollowButton circle={circle as Circle} renderCompact={true} />}
-                        {user && <BookmarkButton circle={circle as Circle} renderCompact={true} iconOnly={true} />}
-                    </div>
-
+                    {target && (
+                        <>
+                            {!meetingProfile && (
+                                <div className="absolute left-1 top-1 flex w-[100px]">
+                                    <Button
+                                        variant="outline"
+                                        className="m-2 w-full"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setContentPreview(undefined);
+                                            window.setTimeout(() => {
+                                                router.push(getCircleDefaultPath(target));
+                                            }, closeDelayMs);
+                                        }}
+                                    >
+                                        Open
+                                    </Button>
+                                </div>
+                            )}
+                            <div className="absolute bottom-[-45px] right-2 flex flex-row gap-1">
+                                {target.visibility !== "secret" && !meetingProfile && (
+                                    <InviteButton circle={target as Circle} renderCompact={true} />
+                                )}
+                                {user && <FollowButton circle={target as Circle} renderCompact={true} />}
+                                {user && (
+                                    <BookmarkButton circle={target as Circle} renderCompact={true} iconOnly={true} />
+                                )}
+                            </div>
+                        </>
+                    )}
                     <div className="absolute top-[-60px]">
                         <div className="h-[124px] w-[124px]">
-                            <Image
-                                className="rounded-full border-2 border-white bg-white object-cover shadow-lg"
-                                src={circle?.picture?.url ?? "/images/default-picture.png"}
-                                alt="Picture"
-                                fill
-                                unoptimized={shouldUnoptimizeCircleAvatar(
-                                    circle?.picture?.url ?? "/images/default-picture.png",
-                                )}
-                                onClick={() => handleProfilePicClick("Profile Picture", circle?.picture)} // Use updated handler name
-                            />
+                            {meetingProfile ? (
+                                <CirclePicture
+                                    circle={circle}
+                                    size="116px"
+                                    className="rounded-full border-4 border-white text-3xl shadow-lg"
+                                />
+                            ) : (
+                                <Image
+                                    className="rounded-full border-2 border-white bg-white object-cover shadow-lg"
+                                    src={circle?.picture?.url ?? "/images/default-picture.png"}
+                                    alt="Picture"
+                                    fill
+                                    unoptimized={shouldUnoptimizeCircleAvatar(
+                                        circle?.picture?.url ?? "/images/default-picture.png",
+                                    )}
+                                    onClick={() => handleProfilePicClick("Profile Picture", circle?.picture)} // Use updated handler name
+                                />
+                            )}
                         </div>
                     </div>
                 </div>
                 <div className="mt-[44px] flex flex-col items-center justify-center overflow-y-auto">
                     <div className="header pt-[30px] text-2xl">{circle.name}</div>
+                    {!meetingProfile && circleType === "user" && <ProfileMeetingInvite handle={circle.handle} />}
+                    {meetingProfile && circle.handle && (
+                        <Link
+                            className="mt-2 text-sm font-semibold text-emerald-800 underline underline-offset-4"
+                            href={getCircleDefaultPath(circle)}
+                            onClick={() => setContentPreview(undefined)}
+                        >
+                            Öppna Kamooni-profil
+                        </Link>
+                    )}
                     {memberCount > 0 && (
                         <div className="flex flex-row items-center justify-center pt-2">
                             <FaUsers />
@@ -338,7 +395,17 @@ export const ContentPreview: React.FC = () => {
             case "user":
             case "circle": {
                 const circleData = contentPreview!.content as WithMetric<Circle>;
-                if (!circleData || !circleData.handle) {
+                if (circleData?._id?.startsWith("local-meeting-")) {
+                    return (
+                        <div className="custom-scrollbar h-full overflow-y-auto">
+                            <MeetingProfilePreview
+                                key={JSON.stringify([circleData._id, circleData.handle, user?._id])}
+                                circle={circleData}
+                            />
+                        </div>
+                    );
+                }
+                if (!circleData?.handle) {
                     // Basic validation for circle data
                     console.error("User/Circle preview missing valid circle data:", circleData);
                     return <div className="p-4 text-red-500">Error: Invalid data for User/Circle preview.</div>;

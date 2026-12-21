@@ -404,7 +404,7 @@ export function AboutSettingsForm({ circle, delegated = false }: AboutSettingsFo
                     </Card>
                 ) : null}
 
-                <Card>
+                <Card id="profile-images" className="scroll-mt-24">
                     <CardHeader>
                         <CardTitle>{isUserProfile ? "Profile images" : "Images"}</CardTitle>
                     </CardHeader>

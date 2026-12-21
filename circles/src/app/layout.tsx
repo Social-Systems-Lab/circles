@@ -19,6 +19,10 @@ import { getDefaultCircle } from "@/lib/data/circle";
 import { MapboxInitializer } from "@/components/map/map-initializer";
 import { FeedPostDialog } from "@/components/global-create/feed-post-dialog"; // Import FeedPostDialog
 import { MobileInstallBanner } from "@/components/pwa/mobile-install-banner";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
+import { LocalMeetingProvider } from "@/components/modules/events/use-event-join";
+import { MeetingInvitationFeed } from "@/components/modules/events/meeting-invitations";
+import Meeting from "./dev/meeting/meeting";
 import { PwaLifecycle } from "@/components/pwa/pwa-lifecycle";
 import { NativeAppBridge } from "@/components/mobile/native-app-bridge";
 import { NativePushManager } from "@/components/mobile/native-push-manager";
@@ -46,7 +50,20 @@ type RootLayoutProps = {
 };
 
 const RootLayout = async ({ children }: RootLayoutProps) => {
+    // The local meeting server only serves /dev/meeting. Keep observers outside
+    // authentication, push, chat, user data and the service worker lifecycle.
+    if (process.env.NODE_ENV === "development" && process.env.KAMOONI_MAP_MEETING === "1") {
+        return (
+            <html lang="sv" className={`${wix.variable} ${libre.variable}`}>
+                <body>
+                    <Provider>{children}</Provider>
+                </body>
+            </html>
+        );
+    }
     let serverConfig = await getServerSettings();
+    const meetingOrigin = configuredMeetingOrigin(process.env);
+    const meetingSite = !!meetingOrigin;
 
     return (
         <Provider>
@@ -56,7 +73,7 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                     <meta name="app-version" content={process.env.version} />
                 </head>
                 <body suppressHydrationWarning>
-                    <ChatRoomListProvider>
+                    <LocalMeetingProvider value={meetingOrigin}><ChatRoomListProvider>
                         <main className="relative flex flex-col md:flex-row">
                             <GlobalNav />
                             <ProfileMenu />
@@ -67,6 +84,8 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                                 </div>
                             </div>
                             <Toaster />
+                            {meetingSite && <Meeting siteMode mapboxKey={serverConfig.mapboxKey ?? ""} />}
+                            {meetingSite && <MeetingInvitationFeed />}
                             <Authenticator />
                             <PwaLifecycle />
                             <NativeAppBridge />
@@ -77,7 +96,7 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                             <MapboxInitializer mapboxKey={serverConfig.mapboxKey} />
                             <FeedPostDialog /> {/* Add FeedPostDialog here */}
                         </main>
-                    </ChatRoomListProvider>
+                    </ChatRoomListProvider></LocalMeetingProvider>
                     <Script id="native-theme-init" strategy="beforeInteractive">
                         {`
                         (function() {
@@ -126,6 +145,9 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
 };
 
 export async function generateMetadata(): Promise<Metadata> {
+    if (process.env.NODE_ENV === "development" && process.env.KAMOONI_MAP_MEETING === "1") {
+        return { title: "Kartmöte · Kamooni", robots: "noindex" };
+    }
     // get circle from database
     let circle = await getDefaultCircle();
     let title = circle.name;

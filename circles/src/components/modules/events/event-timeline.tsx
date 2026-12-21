@@ -10,12 +10,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
+import { eventEndDate } from "@/lib/event-dates";
 import { AlertCircle, CalendarIcon, CheckSquare, Clock, MapPin, Users, Pencil } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
-import { useAtom } from "jotai";
+import { useSetAtom } from "jotai";
+import { useHydratedUser } from "@/components/utils/use-hydrated-user";
 import { userAtom } from "@/lib/data/atoms";
 import { hideCancelledEventAction } from "@/app/circles/[handle]/events/actions";
-import { getEventJoinState } from "./event-join-state";
+import { useEventJoin } from "./use-event-join";
 import { getShiftConfirmedSummary, getShiftDisplayStatus, getShiftPendingSummary } from "../tasks/shift-task-utils";
 import { getEventDetailHref } from "@/lib/event-route";
 
@@ -98,7 +100,7 @@ function getCanonicalEventId(evt: EventDisplay): string {
 // Ongoing: now between start and end
 function isOngoing(evt: EventDisplay): boolean {
     const start = evt.startAt ? new Date(evt.startAt as any) : undefined;
-    const end = evt.endAt ? new Date(evt.endAt as any) : undefined;
+    const end = eventEndDate(evt);
     if (!start || !end) return false;
     const now = new Date();
     return now >= start && now <= end;
@@ -143,7 +145,7 @@ const EventCard: React.FC<{
     const eventId = getCanonicalEventId(e);
     const eventHref = getEventDetailHref(e, { id: circleId, handle: circleHandle });
     const router = useRouter();
-    const joinState = getEventJoinState(e, {
+    const joinState = useEventJoin(e, {
         canManageMissingLink: canManageJoinLink,
         missingLinkLabel: "Missing link",
     });
@@ -311,7 +313,10 @@ const EventCard: React.FC<{
                             ev.preventDefault();
                             ev.stopPropagation();
                             if (joinState.isEnabled && joinState.href) {
-                                window.open(joinState.href, "_blank", "noopener,noreferrer");
+                                if (joinState.internal) {
+                                    onNavigate?.();
+                                    router.push(joinState.href);
+                                } else window.open(joinState.href, "_blank", "noopener,noreferrer");
                             }
                         }}
                     >
@@ -509,7 +514,8 @@ export default function EventTimeline({
 }: Props) {
     const searchParams = useSearchParams();
     const { toast } = useToast();
-    const [user, setUser] = useAtom(userAtom);
+    const user = useHydratedUser();
+    const setUser = useSetAtom(userAtom);
     const [locallyHiddenIds, setLocallyHiddenIds] = useState<string[]>([]);
     const [pendingHideId, setPendingHideId] = useState<string | null>(null);
     const [itemFilter, setItemFilter] = useState<"all" | "events" | "shifts">("all");
@@ -578,7 +584,7 @@ export default function EventTimeline({
         const upcomingEventEntries = visibleEvents
             .filter((e) => {
                 const start = e.startAt ? new Date(e.startAt as any) : undefined;
-                const end = e.endAt ? new Date(e.endAt as any) : undefined;
+                const end = eventEndDate(e);
                 if (end) return end >= now;
                 if (start) return start >= now;
                 return false;
@@ -608,7 +614,7 @@ export default function EventTimeline({
 
         const pastEventEntries = visibleEvents
             .filter((e) => {
-                const end = e.endAt ? new Date(e.endAt as any) : undefined;
+                const end = eventEndDate(e);
                 const start = e.startAt ? new Date(e.startAt as any) : undefined;
                 if (end) return end < now;
                 if (start) return start < now;

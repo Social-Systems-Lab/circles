@@ -14,6 +14,7 @@ import { ChevronDown } from "lucide-react";
 import { getSelectableCirclesAction } from "./actions";
 
 interface CircleSelectorProps {
+    locale?: "sv" | "en";
     itemType: CreatableItemDetail;
     onCircleSelected: (circle: Circle | null) => void;
     initialSelectedCircleId?: string;
@@ -25,6 +26,7 @@ interface CircleSelectorProps {
 }
 
 export const CircleSelector: React.FC<CircleSelectorProps> = ({
+    locale,
     itemType,
     onCircleSelected,
     initialSelectedCircleId,
@@ -143,7 +145,7 @@ export const CircleSelector: React.FC<CircleSelectorProps> = ({
     }, [selectedCircleId, selectableCircles]);
 
     if (isLoading) {
-        return <div className="p-1 text-xs text-muted-foreground">Loading...</div>;
+        return <div className="p-1 text-xs text-muted-foreground">{locale === "sv" ? "Laddar…" : "Loading..."}</div>;
     }
 
     if (!itemType) {
@@ -159,7 +161,7 @@ export const CircleSelector: React.FC<CircleSelectorProps> = ({
         !user?.isVerified;
 
     if (selectableCircles.length === 0) {
-        return <div className="p-1 text-xs text-red-500">{`No circles to create ${itemType.key}.`}</div>;
+        return <div className="p-1 text-xs text-red-500">{locale === "sv" ? "Ingen tillgänglig cirkel." : `No circles to create ${itemType.key}.`}</div>;
     }
 
     const standardTriggerClasses = "mt-2 w-full"; // Standard trigger with top margin
@@ -170,7 +172,7 @@ export const CircleSelector: React.FC<CircleSelectorProps> = ({
         <div className="flex flex-col">
             {showLabel && variant === "standard" && (
                 <Label htmlFor="circle-select" className="mb-1 text-xs text-muted-foreground">
-                    Create in:
+                    {locale === "sv" ? "Skapa i" : "Create in:"}
                 </Label>
             )}
             <Select value={selectedCircleId || ""} onValueChange={handleSelectionChange}>
@@ -191,7 +193,7 @@ export const CircleSelector: React.FC<CircleSelectorProps> = ({
                             {/* Only show custom chevron in condensed, standard will use default */}
                         </div>
                     ) : (
-                        <SelectValue placeholder="Select circle..." />
+                        <SelectValue placeholder={locale === "sv" ? "Välj cirkel…" : "Select circle..."} />
                     )}
                 </SelectTrigger>
                 <SelectContent>
@@ -201,7 +203,7 @@ export const CircleSelector: React.FC<CircleSelectorProps> = ({
                                 <CirclePicture circle={circle} size="16px" />
                                 <span>{circle.name || circle.handle}</span>
                                 {circle._id === user?._id && (
-                                    <span className="text-xs text-muted-foreground">(You)</span>
+                                    <span className="text-xs text-muted-foreground">{locale === "sv" ? "(Du)" : "(You)"}</span>
                                 )}
                             </div>
                         </SelectItem>

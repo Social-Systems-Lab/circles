@@ -1,4 +1,5 @@
 "use client";
+import { ProfileMeetingInvite } from "@/components/modules/events/meeting-invitations";
 
 import React, { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
@@ -18,8 +19,7 @@ import GalleryTrigger from "./gallery-trigger";
 import { useIsCompact } from "@/components/utils/use-is-compact";
 import { LOG_LEVEL_TRACE, logLevel } from "@/lib/data/constants";
 import { MessageButton } from "./message-button";
-import { userAtom } from "@/lib/data/atoms";
-import { useAtom } from "jotai";
+import { useHomeViewer } from "./use-home-viewer";
 import { NotificationSettingsDialog } from "@/components/notifications/NotificationSettingsDialog"; // Changed Popover to Dialog
 import {
     DropdownMenu,
@@ -71,8 +71,8 @@ export default function HomeContent({
         (circle.parentCircleId && parentCircle?.circleType === "user" ? "profile_child" : undefined);
     const memberCount = circle?.members ? (isUser ? circle.members - 1 : circle.members) : 0;
     const isCompact = useIsCompact();
-    const [user] = useAtom(userAtom);
-    const isOwnUserProfile = isUser && Boolean(circle.did && (user?.did === circle.did || viewerDid === circle.did));
+    const user = useHomeViewer(viewerDid);
+    const isOwnUserProfile = isUser && Boolean(viewerDid && viewerDid === circle.did);
     const [showWelcomeDialog, setShowWelcomeDialog] = useState(false);
     const showSettingsButton = authorizedToEdit && circle.handle && (!isUser || isOwnUserProfile);
     const settingsButtonTitle = isUser ? "Profile settings" : "Circle settings";
@@ -200,7 +200,7 @@ export default function HomeContent({
                         {isCompact && isUser && (
                             <>
                                 <div className="absolute left-0 top-0 flex flex-row gap-1 pt-2">
-                                    <MessageButton circle={circle} renderCompact={false} />
+                                    {user && <MessageButton circle={circle} renderCompact={false} />}
                                 </div>
 
                                 <div className="absolute right-0 top-0 flex flex-row items-center gap-1 pt-2">
@@ -268,7 +268,7 @@ export default function HomeContent({
                                         <div className="pr-4 pt-2">
                                             <SocialLinks circle={circle} />
                                         </div>
-                                        {isUser && <MessageButton circle={circle} renderCompact={false} />}
+                                        {isUser && user && <MessageButton circle={circle} renderCompact={false} />}
                                         {user && circle.circleType === "circle" && isMember && (
                                             <ChatButton circle={circle} />
                                         )}
@@ -398,7 +398,8 @@ export default function HomeContent({
                                     <SocialLinks circle={circle} />
                                 </div>
                             )}
-                            {isOwnUserProfile ? <ProfileCompletionChecklist profile={circle} /> : null}
+                            {isUser && <ProfileMeetingInvite handle={circle.handle} />}
+                            {isOwnUserProfile && user ? <ProfileCompletionChecklist profile={circle} /> : null}
                         </div>
                     </div>
                 </div>

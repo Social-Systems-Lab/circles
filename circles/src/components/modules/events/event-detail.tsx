@@ -2,6 +2,7 @@
 
 import React, { useState, useTransition } from "react";
 import { EventDisplay } from "@/models/models";
+import { eventEndDate } from "@/lib/event-dates";
 import { cn, haversineKm, getUserLocation } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +19,7 @@ import {
     deleteEventAction,
 } from "@/app/circles/[handle]/events/actions";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { format } from "date-fns";
 import ImageCarousel from "@/components/ui/image-carousel";
 import { Calendar, Download, MapPin, Clock, X } from "lucide-react";
@@ -44,7 +46,8 @@ import OccurrenceInviteeList from "./occurrence-invitee-list";
 import AttendeesList from "./attendees-list";
 import RsvpDialog from "./rsvp-dialog";
 import EventTasksPanel from "./event-tasks-panel";
-import { getEventJoinState } from "./event-join-state";
+import { googleCalendarUrl } from "@/lib/event-calendar";
+import { useEventJoin, useMeetingOrigin } from "./use-event-join";
 import { CommentSection } from "../feeds/CommentSection";
 import RichText from "../feeds/RichText";
 import { userAtom, mapboxKeyAtom, zoomContentAtom, triggerMapOpenAtom } from "@/lib/data/atoms";
@@ -75,23 +78,6 @@ type Props = {
     onOpen?: () => void;
     onClose?: () => void;
 };
-
-function googleCalendarUrl(e: EventDisplay) {
-    const formatGoogle = (d?: Date) => (d ? format(new Date(d), "yyyyMMdd'T'HHmmss") : "");
-    const dates = `${formatGoogle(e.startAt as any)}/${formatGoogle(e.endAt as any)}`;
-    const params = new URLSearchParams({
-        action: "TEMPLATE",
-        text: e.title || "Event",
-        details: e.description || "",
-        dates,
-    });
-    if (e.isVirtual && e.virtualUrl) {
-        params.set("location", e.virtualUrl);
-    } else if (e.location?.city) {
-        params.set("location", e.location.city);
-    }
-    return `https://calendar.google.com/calendar/render?${params.toString()}`;
-}
 
 export default function EventDetail({
     circle,
@@ -131,6 +117,7 @@ export default function EventDetail({
 
     const start = event.startAt ? new Date(event.startAt as any) : null;
     const end = event.endAt ? new Date(event.endAt as any) : null;
+    const endsAt = eventEndDate(event);
     const isSeriesCancelled = event.stage === "cancelled";
     const isOccurrenceCancelled = event.isOccurrenceCancelled === true;
     const isCancelled = isSeriesCancelled || isOccurrenceCancelled;
@@ -143,7 +130,8 @@ export default function EventDetail({
     const isRecurringOccurrence = Boolean(
         event.isRecurringInstance && event.seriesId && event.occurrenceKey !== undefined,
     );
-    const joinState = getEventJoinState(event, {
+    const meetingOrigin = useMeetingOrigin();
+    const joinState = useEventJoin(event, {
         canManageMissingLink: canManageJoinLink,
         missingLinkLabel: compact ? "Missing link" : "Join link missing",
     });
@@ -543,7 +531,7 @@ export default function EventDetail({
                             className="rounded-full bg-black/30 text-white hover:bg-black/50"
                         >
                             <a
-                                href={googleCalendarUrl(event)}
+                                href={googleCalendarUrl(event, meetingOrigin)}
                                 target="_blank"
                                 rel="noreferrer"
                                 aria-label="Add to Google Calendar"
@@ -704,7 +692,7 @@ export default function EventDetail({
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                 <div>
                     {/* Happening now / upcoming label */}
-                    {!isCancelled && start && end && now >= start && now <= end && (
+                    {!isCancelled && start && endsAt && now >= start && now <= endsAt && (
                         <div className="mb-1 text-sm font-medium text-green-600">Happening now</div>
                     )}
                     {!isCancelled && start && now < start && (
@@ -755,7 +743,7 @@ export default function EventDetail({
                 </div>
                 <div className="flex flex-wrap gap-2">
                     <Button asChild variant="outline">
-                        <a href={googleCalendarUrl(event)} target="_blank" rel="noreferrer">
+                        <a href={googleCalendarUrl(event, meetingOrigin)} target="_blank" rel="noreferrer">
                             Add to Google Calendar
                         </a>
                     </Button>
@@ -858,9 +846,13 @@ export default function EventDetail({
                     <div className="rounded-lg border bg-white/70 p-5 shadow-sm">
                         <div className="mb-1 text-sm font-medium text-muted-foreground">Where</div>
                         <div className="text-base font-semibold">
-                            {event.isVirtual ? (
+                            {event.isVirtual || joinState ? (
                                 <div className="flex flex-col gap-2">
-                                    {joinState ? (
+                                    {joinState?.internal && joinState.isEnabled && joinState.href ? (
+                                        <Button asChild className="w-fit bg-green-600 text-white hover:bg-green-700">
+                                            <Link href={joinState.href} prefetch={false}>{joinState.label}</Link>
+                                        </Button>
+                                    ) : joinState ? (
                                         <span className="w-fit" title={joinState.title}>
                                             <Button
                                                 type="button"
@@ -884,7 +876,12 @@ export default function EventDetail({
                                             </Button>
                                         </span>
                                     ) : null}
-                                    {event.virtualUrl ? (
+                                    {joinState?.internal ? (
+                                        <div className="text-sm font-normal text-muted-foreground">
+                                            {joinState.title}
+                                            {event.isHybrid && locationText ? " · " + locationText : ""}
+                                        </div>
+                                    ) : event.virtualUrl ? (
                                         <a
                                             className="break-all text-blue-600 underline"
                                             href={event.virtualUrl}
