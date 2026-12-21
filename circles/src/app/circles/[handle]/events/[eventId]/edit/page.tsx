@@ -8,6 +8,7 @@ import { canManageEvent, normalizeEventHostCircleIds } from "@/lib/data/event";
 import { Posts } from "@/lib/data/db";
 import { hasEventNoticeboardAnnouncement } from "@/lib/data/event-noticeboard-binding-orchestration";
 import EventForm from "@/components/modules/events/event-form";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
@@ -17,6 +18,7 @@ type PageProps = {
 };
 
 export default async function EditEventPage(props: PageProps) {
+    const localSite = !!configuredMeetingOrigin(process.env);
     const params = await props.params;
     const circle = await getCircleByHandle(params.handle);
     if (!circle) {
@@ -50,7 +52,7 @@ export default async function EditEventPage(props: PageProps) {
                 <Button asChild className="mt-4">
                     <Link href={`/circles/${circle.handle}/events/${params.eventId}`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        Back to Event
+                        {localSite ? "Tillbaka till eventet" : "Back to Event"}
                     </Link>
                 </Button>
             </div>
@@ -70,14 +72,15 @@ export default async function EditEventPage(props: PageProps) {
                 <Button asChild variant="ghost" className="mr-2">
                     <Link href={`/circles/${circle.handle}/events/${params.eventId}`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        Back to Event
+                        {localSite ? "Tillbaka till eventet" : "Back to Event"}
                     </Link>
                 </Button>
-                <h1 className="text-2xl font-bold">Edit Event</h1>
+                <h1 className="text-2xl font-bold">{localSite ? "Redigera event" : "Edit Event"}</h1>
             </div>
 
             <div className="p-4">
                 <EventForm
+                    localMeetings={localSite}
                     circleHandle={circle.handle!}
                     event={event}
                     canPublish={canPublish}

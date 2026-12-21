@@ -85,7 +85,16 @@ export const SidePanel: React.FC = () => {
             const next = params.toString();
             router.replace(next ? `/explore?${next}` : "/explore");
         }
-    }, [isMobile, pathname, router, searchParams, setContentPreview, setFeedPanelDocked, setSidePanelMode, setUserToolbox]);
+    }, [
+        isMobile,
+        pathname,
+        router,
+        searchParams,
+        setContentPreview,
+        setFeedPanelDocked,
+        setSidePanelMode,
+        setUserToolbox,
+    ]);
 
     useEffect(() => {
         if (contentPreview) {
@@ -93,7 +102,7 @@ export const SidePanel: React.FC = () => {
         } else if (!userToolbox) {
             setSidePanelContentVisible(undefined);
         }
-    }, [contentPreview]);
+    }, [contentPreview, userToolbox, setSidePanelContentVisible]);
 
     useEffect(() => {
         if (userToolbox) {
@@ -101,7 +110,7 @@ export const SidePanel: React.FC = () => {
         } else if (!contentPreview) {
             setSidePanelContentVisible(undefined);
         }
-    }, [userToolbox]);
+    }, [userToolbox, contentPreview, setSidePanelContentVisible]);
 
     useEffect(() => {
         if (sidePanelMode !== "activity") {
@@ -109,7 +118,11 @@ export const SidePanel: React.FC = () => {
         }
     }, [sidePanelMode, setFeedPanelDocked]);
 
-    if (isMobile && sidePanelContentVisible !== "toolbox") {
+    const meetingPreview =
+        (pathname === "/dev/meeting" || pathname.startsWith("/meet/")) &&
+        contentPreview?.type === "user" &&
+        contentPreview.content._id?.startsWith("local-meeting-");
+    if (isMobile && !meetingPreview && sidePanelContentVisible !== "toolbox") {
         return null;
     }
 
@@ -159,7 +172,7 @@ export const SidePanel: React.FC = () => {
 
             {/* Existing right-floating overlays remain unchanged */}
             <AnimatePresence>
-                {contentPreview && (
+                {contentPreview && !meetingPreview && (
                     <motion.div
                         initial={{ x: "110%" }}
                         animate={{ x: 0 }}
@@ -176,6 +189,7 @@ export const SidePanel: React.FC = () => {
                             size="icon"
                             className={`absolute ${isMobile ? "right-6 top-[68px]" : "right-2 top-[48px]"} rounded-full bg-gray-100 md:top-2`}
                             onClick={closeContentPreview}
+                            aria-label="Close preview"
                         >
                             <X className="h-4 w-4" />
                         </Button>

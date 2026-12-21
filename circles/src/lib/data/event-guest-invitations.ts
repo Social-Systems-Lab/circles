@@ -1,7 +1,8 @@
 import { ObjectId, type Collection } from "mongodb";
 import { z } from "zod";
 import type { Event, EventGuestInvitation, EventOccurrence } from "@/models/models";
-import { resolveGeneratedEventOccurrence } from "@/lib/event-occurrence";
+import { configuredMeetingOrigin, eventMeetingUrl, externalMeetingUrl } from "@/lib/event-meeting";
+import { formatEventOccurrenceId, resolveGeneratedEventOccurrence } from "@/lib/event-occurrence";
 import {
     formatGuestInvitationWhen,
     GUEST_INVITATION_PATH,
@@ -17,6 +18,12 @@ import { generateSecureToken, hashToken, sendEmail } from "./email";
 import { normalizeEventHostsForRead } from "./event-host-read-policy";
 
 type GuestTarget = Pick<EventGuestInvitation, "eventId" | "occurrenceKey" | "circleId">;
+function targetMeetingId(target: GuestTarget) {
+    return target.occurrenceKey === null
+        ? target.eventId
+        : formatEventOccurrenceId(target.eventId, new Date(target.occurrenceKey));
+}
+
 type GuestResponse = Exclude<EventGuestInvitation["status"], "pending">;
 
 let indexesReady: Promise<unknown> | undefined;
@@ -145,7 +152,10 @@ export async function sendGuestInvitations(
     }
     const resolved = await deps.resolveTarget(target);
     if (!resolved) return { success: false as const, message: "This event is unavailable for guest invitations." };
-    if (previewKey !== guestInvitationPreviewKey({ ...resolved.event, ...resolved.schedule })) {
+    const meetingOrigin = configuredMeetingOrigin(process.env);
+    const occurrenceId = targetMeetingId(target);
+    const preview = { ...resolved.event, ...resolved.schedule, occurrenceId };
+    if (previewKey !== guestInvitationPreviewKey(preview, meetingOrigin)) {
         return {
             success: false as const,
             message: "The event details changed. Refresh the event and review them before sending.",
@@ -154,7 +164,7 @@ export async function sendGuestInvitations(
     const origin = deps.origin();
     if (!origin) return { success: false as const, message: "Guest email delivery is unavailable." };
     const invitationUrl = new URL(GUEST_INVITATION_PATH, origin);
-    const details = guestInvitationDetails(resolved.event);
+    const details = guestInvitationDetails(preview, meetingOrigin);
     const { startAt, endAt, allDay } = resolved.schedule;
     const when = formatGuestInvitationWhen(startAt, endAt, allDay);
     const collection = await deps.collection();
@@ -211,7 +221,13 @@ export async function sendGuestInvitations(
                 await deps.send({
                     to: email,
                     templateAlias: "event-guest-invitation",
-                    templateModel: { ...details, when, actionUrl: actionUrl.href, calendarUrl: calendarUrl.href },
+                    templateModel: {
+                        ...details,
+                        when,
+                        actionUrl: actionUrl.href,
+                        calendarUrl: calendarUrl.href,
+                        ...(resolved.event.kamooniMeeting && details.meetingUrl && { meetingEventId: occurrenceId }),
+                    },
                 });
                 await collection.updateOne({ tokenHash }, { $set: { sentAt: deps.now() } });
                 result.sent++;
@@ -282,8 +298,15 @@ export async function accessGuestInvitation(token: string, response?: GuestRespo
         const result = await collection.updateOne({ tokenHash }, { $set: { status: response, updatedAt: deps.now() } });
         if (!result.matchedCount) return null;
     }
+    // The guest may see only the link approved when invited. Do not silently substitute a new room.
+    const current = eventMeetingUrl(
+        { ...target.event, occurrenceId: targetMeetingId(invitation) },
+        configuredMeetingOrigin(process.env),
+    );
+    const approved = invitation.details.meetingUrl;
+    const meetingUrl = current && current === approved ? current : externalMeetingUrl(approved);
     return {
-        details: invitation.details,
+        details: {...invitation.details,meetingUrl},
         schedule: target.schedule,
         status: response ?? invitation.status,
         calendarId: hashToken(JSON.stringify([invitation.eventId, invitation.occurrenceKey])),

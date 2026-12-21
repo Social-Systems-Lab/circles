@@ -82,7 +82,7 @@ async function invoke(options: {
             },
         },
         () =>
-            GET(new Request("https://kamooni.test/circles/protected-circle/events/ics"), {
+            GET(new Request("https://untrusted.invalid/circles/protected-circle/events/ics"), {
                 params: Promise.resolve({ handle: "protected-circle" }),
             }),
     );
@@ -95,6 +95,7 @@ const snapshot = async (response: Response) => ({
 });
 
 async function main() {
+    process.env.CIRCLES_URL = "https://kamooni.test";
     const visible = event("Visible public Event");
     const publicResponse = await invoke({ events: [visible] });
     assert.equal(publicResponse.status, 200);

@@ -39,28 +39,32 @@ export default function GlobalNavItems() {
         }
     }, []);
 
-    // Load pinned circles whenever the list of IDs changes on the user object
+    // Reload on sign-in or account change even when both pin lists are empty.
+    const userDid = user?.did;
     useEffect(() => {
-        if (!user) {
+        if (!userDid) {
             setPinned([]);
             return;
         }
+        const controller = new AbortController();
         (async () => {
             try {
-                const res = await fetch("/api/pins", { cache: "no-store" });
+                const res = await fetch("/api/pins", { cache: "no-store", signal: controller.signal });
                 if (!res.ok) {
                     throw new Error("Failed to fetch");
                 }
                 const circles = (await res.json()) as Circle[];
-                setPinned(circles);
+                if (!controller.signal.aborted) setPinned(circles);
             } catch (e) {
+                if (controller.signal.aborted) return;
                 if (logLevel >= LOG_LEVEL_TRACE) {
                     console.warn("Failed to fetch pinned circles", e);
                 }
                 setPinned([]);
             }
         })();
-    }, [user?.pinnedCircles]);
+        return () => controller.abort();
+    }, [userDid, user?.pinnedCircles]);
 
     return (
         <>

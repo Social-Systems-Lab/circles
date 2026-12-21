@@ -7,6 +7,7 @@ import { authInfoAtom, userAtom } from "@/lib/data/atoms";
 import { createChatRoomListRefresh, watchChatRoomList } from "@/lib/client/chat-room-list-refresh";
 import type { ChatRoomDisplay } from "@/models/models";
 import { listArchivedChatRoomsAction, listChatRoomsAction } from "./actions";
+import { isPageAccessError } from "@/lib/page-action-access";
 
 type RoomList = ReturnType<typeof createChatRoomListRefresh<ChatRoomDisplay>>;
 const ChatRoomListsContext = createContext<{ active: RoomList; archived: RoomList } | null>(null);
@@ -22,7 +23,14 @@ function useOwnedRoomList(did?: string, archived = false) {
                 pendingLists,
                 load: () => (archived ? listArchivedChatRoomsAction(did) : listChatRoomsAction(did)),
                 canRefresh: () => document.visibilityState === "visible",
-                onError: (error) => console.error("Failed to load conversations:", error),
+                onError: (error) => {
+                    if (isPageAccessError(error)) {
+                        // The current page denied the background refresh. The next poll can retry after navigation.
+                        console.warn(error.message);
+                        return;
+                    }
+                    console.error("Failed to load conversations:", error);
+                },
                 onSessionChanged: () => {
                     if (store.get(userAtom)?.did !== did) return;
                     store.set(userAtom, undefined);

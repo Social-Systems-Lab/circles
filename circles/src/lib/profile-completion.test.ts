@@ -108,8 +108,8 @@ assert.deepEqual(
             communityGuidelinesAcceptance: createEmptyCommunityGuidelineAgreementState(),
         }),
     ),
-    { "profile-image": false, about: false, rules: false },
-    "checklist handles no requirements complete",
+    { email: true, "profile-image": false, about: false, rules: false },
+    "checklist recognizes a verified email on a new profile",
 );
 assert.deepEqual(
     checklistCompletionById(
@@ -119,7 +119,7 @@ assert.deepEqual(
             communityGuidelinesAcceptance: createEmptyCommunityGuidelineAgreementState(),
         }),
     ),
-    { "profile-image": true, about: false, rules: false },
+    { email: true, "profile-image": true, about: false, rules: false },
     "checklist handles image complete only",
 );
 assert.deepEqual(
@@ -129,19 +129,19 @@ assert.deepEqual(
             communityGuidelinesAcceptance: createEmptyCommunityGuidelineAgreementState(),
         }),
     ),
-    { "profile-image": false, about: true, rules: false },
+    { email: true, "profile-image": false, about: true, rules: false },
     "checklist handles About complete only",
 );
 assert.deepEqual(
     checklistCompletionById(baseUser({ picture: undefined, description: "", content: "" })),
-    { "profile-image": false, about: false, rules: true },
+    { email: true, "profile-image": false, about: false, rules: true },
     "checklist handles rules complete only",
 );
 assert.deepEqual(
     checklistCompletionById(
         baseUser({ content: "", communityGuidelinesAcceptance: createEmptyCommunityGuidelineAgreementState() }),
     ),
-    { "profile-image": true, about: true, rules: false },
+    { email: true, "profile-image": true, about: true, rules: false },
     "checklist handles mixed completion",
 );
 assert.equal(checklistState(baseUser()).complete, true, "checklist completion follows participation readiness");
@@ -157,7 +157,7 @@ assert.equal(
 );
 assert.deepEqual(
     Object.fromEntries(checklistState(baseUser()).items.map((item) => [item.id, item.requiredForParticipation])),
-    { "profile-image": false, about: true, rules: true },
+    { email: true, "profile-image": false, about: true, rules: true },
     "checklist labels the profile image as an optional improvement",
 );
 const profileImageChecklistItem = checklistState(baseUser()).items.find((item) => item.id === "profile-image");
@@ -173,6 +173,9 @@ for (const missingParticipationRequirement of [
     { communityGuidelinesAcceptance: createEmptyCommunityGuidelineAgreementState() },
 ]) {
     const state = checklistState(baseUser(missingParticipationRequirement));
+    const remaining = state.items.filter((item) => item.requiredForParticipation && !item.complete);
+    assert.equal(remaining.length, 1, "the card always offers the outstanding required step");
+    if ("isEmailVerified" in missingParticipationRequirement) assert.equal(remaining[0].id, "email");
     assert.equal(state.participationReady, false);
     assert.equal(state.complete, false, "checklist completion requires every participation requirement");
 }

@@ -9,6 +9,7 @@ import {
     EventOccurrenceInvitations,
 } from "./db";
 import { ObjectId, type Document } from "mongodb";
+import { eventEndsOnOrAfter } from "../event-dates";
 import {
     Event,
     EventDisplay,
@@ -69,6 +70,8 @@ export const SAFE_EVENT_PROJECTION = {
     images: 1,
     isVirtual: 1,
     virtualUrl: 1,
+    kamooniMeeting: 1,
+    allowMeetingGuests: 1,
     isHybrid: 1,
     startAt: 1,
     endAt: 1,
@@ -226,7 +229,7 @@ function buildRangeMatch(range?: Range) {
     const clauses: any[] = [];
     if (range.from) {
         // event ends at/after from
-        clauses.push({ endAt: { $gte: range.from } });
+        clauses.push(eventEndsOnOrAfter(range.from));
     }
     if (range.to) {
         // event starts at/before to
@@ -1190,7 +1193,7 @@ export const getOpenEventsForMap = async (
         if (range?.from || range?.to) {
             Object.assign(baseMatch, dateMatch);
         } else {
-            baseMatch.endAt = { $gte: now };
+            Object.assign(baseMatch, eventEndsOnOrAfter(now));
         }
 
         const events = await aggregateReadableGlobalEvents(
@@ -1406,7 +1409,7 @@ export const getOpenEventsForList = async (
         if (range?.from || range?.to) {
             Object.assign(baseMatch, dateMatch);
         } else {
-            baseMatch.endAt = { $gte: now };
+            Object.assign(baseMatch, eventEndsOnOrAfter(now));
         }
 
         const events = await aggregateReadableGlobalEvents(

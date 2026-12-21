@@ -80,7 +80,7 @@ async function invoke(
             ...overrides,
         },
         () =>
-            GET(new Request(`https://kamooni.test/circles/route-circle/events/${eventId}/ics`), {
+            GET(new Request(`https://untrusted.invalid/circles/route-circle/events/${eventId}/ics`), {
                 params: Promise.resolve({ handle: "route-circle", eventId }),
             }),
     );
@@ -94,6 +94,7 @@ const snapshot = async (response: Response) => ({
 const unfold = (body: string) => body.replace(/\r\n /g, "");
 
 async function main() {
+    process.env.CIRCLES_URL = "https://kamooni.test";
     const publicEvent = event();
     const publicResponse = await invoke(publicEvent);
     assert.equal(publicResponse.status, 200);

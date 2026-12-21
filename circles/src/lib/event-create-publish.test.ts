@@ -52,7 +52,7 @@ const formSource = readFileSync("src/components/modules/events/event-form.tsx", 
 assert.match(formSource, /Save as draft/, "the creation form retains Save as draft");
 assert.match(
     formSource,
-    /canDirectPublish[\s\S]*?>\s*\{isPending \? "Saving\.\.\." : "Publish"\}/,
+    /canDirectPublish[\s\S]*?submitEvent\("open"\)[\s\S]*?text\("Publicera", "Publish"\)/,
     "the form can render Publish",
 );
 assert.match(formSource, /onClick=\{\(\) => submitEvent\("draft"\)\}/, "Save as draft submits draft");
@@ -77,7 +77,7 @@ assert.match(
 );
 assert.match(
     formSource,
-    /if \(result\.success\) \{[\s\S]*?result\.searchIndexWarning \|\| result\.noticeboardSyncFailed \? "Saved with warnings"/,
+    /if \(result\.success\) \{[\s\S]*?result\.searchIndexWarning \|\| result\.noticeboardSyncFailed\s*\? text\("Sparat med varningar", "Saved with warnings"\)/,
     "saved events keep their success path even when an index or Noticeboard warning is present",
 );
 

@@ -2,13 +2,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { checkAuth } from "./actions";
+import { isPageAccessError } from "@/lib/page-action-access";
 import { userAtom, authInfoAtom } from "@/lib/data/atoms";
 import { useAtom } from "jotai";
 import { LOG_LEVEL_TRACE, logLevel } from "@/lib/data/constants";
 import { reconcilePushSubscriptionForAuthenticatedUser } from "@/lib/push/client-push";
 
 export const Authenticator = () => {
+    const pathname = usePathname();
+    const [blockedPath, setBlockedPath] = useState<string>();
     const [authInfo, setAuthInfo] = useAtom(authInfoAtom);
     const [, setUser] = useAtom(userAtom);
     // Add a state to track initialization status
@@ -36,7 +40,13 @@ export const Authenticator = () => {
 
     const checkAuthentication = useCallback(async () => {
         console.log("checkAuthentication: checkAuth");
-        const response = await checkAuth();
+        const response = await checkAuth().catch((error: unknown) => {
+            if (!isPageAccessError(error)) throw error;
+            // A denied page doesn't establish whether the session is valid.
+            setBlockedPath(window.location.pathname);
+            return null;
+        });
+        if (!response) return;
         if (response.authenticated) {
             console.log("checkAuthentication: checkAuth responded authenticated");
             setAuthInfo({ authStatus: "authenticated" });
@@ -56,6 +66,12 @@ export const Authenticator = () => {
         }, 50);
         return () => clearTimeout(timeoutId);
     }, [checkAuthentication]);
+
+    useEffect(() => {
+        if (!blockedPath || blockedPath === pathname) return;
+        setBlockedPath(undefined);
+        void checkAuthentication();
+    }, [blockedPath, pathname, checkAuthentication]);
 
     switch (authInfo.authStatus) {
         default:

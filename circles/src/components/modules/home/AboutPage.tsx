@@ -10,8 +10,7 @@ import { getSkillDefinitionByHandle, skillCategoryLabels } from "@/lib/data/skil
 import { useIsCompact } from "@/components/utils/use-is-compact";
 import RichText from "../feeds/RichText";
 import SdgList from "../sdgs/SdgList";
-import { useAtom } from "jotai";
-import { userAtom } from "@/lib/data/atoms";
+import { useHydratedHomeUser } from "./use-home-viewer";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -56,7 +55,7 @@ export default function AboutPage({
     const isCompact = useIsCompact();
     const router = useRouter();
     const { toast } = useToast();
-    const [user] = useAtom(userAtom);
+    const user = useHydratedHomeUser();
     const [isSkillsExpanded, setIsSkillsExpanded] = React.useState(false);
     const [isInterestsExpanded, setIsInterestsExpanded] = React.useState(false);
     const [isNeedsExpanded, setIsNeedsExpanded] = React.useState(false);

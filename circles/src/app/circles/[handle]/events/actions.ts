@@ -2,6 +2,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
 import { parseEventSubmitStage, type EventHostCircleOption } from "@/lib/event-publish-capability";
 import { z } from "zod";
 import { boundedSafeParse, inspectFormDataBounds } from "@/lib/security/bounded-input";
@@ -805,6 +806,18 @@ export async function getTasksByEventAction(
     }
 }
 
+function localMeetingChoice(form: FormData, isVirtual?: boolean, isHybrid?: boolean) {
+    if (!configuredMeetingOrigin(process.env)) return {};
+    const online = isVirtual || isHybrid;
+    const kamooniMeeting = !!online && form.get("kamooniMeeting") === "on";
+    return {
+        kamooniMeeting,
+        allowMeetingGuests: kamooniMeeting && form.get("visibility") === "public" && form.get("allowMeetingGuests") === "on",
+        ...((kamooniMeeting || !online) && { virtualUrl: undefined }),
+        ...(isVirtual && !isHybrid && { location: undefined }),
+    };
+}
+
 /**
  * Create event
  */
@@ -933,6 +946,7 @@ export async function createEventAction(
             isVirtual,
             virtualUrl,
             isHybrid,
+            ...localMeetingChoice(formData, isVirtual, isHybrid),
             startAt,
             endAt,
             allDay,
@@ -1165,6 +1179,7 @@ export async function updateEventAction(
             isVirtual: parseBool(data.isVirtual),
             isHybrid: parseBool(data.isHybrid),
             virtualUrl: (data.virtualUrl || "").trim() || undefined,
+            ...localMeetingChoice(formData, parseBool(data.isVirtual), parseBool(data.isHybrid)),
             allDay: parseBool(data.allDay) ?? event.allDay,
             startAt,
             endAt,

@@ -67,6 +67,9 @@ export const getUserPrivateAction = async (): Promise<AuthenticatedClientUser | 
 
 export const followCircle = async (circle: Circle, answers?: Record<string, string>): Promise<CircleActionResponse> => {
     let isUser = circle?.circleType === "user";
+    if (typeof circle?._id !== "string" || circle._id.startsWith("local-meeting-")) {
+        return { success: false, message: "Open the Kamooni profile to follow this participant." };
+    }
     const token = readAuthToken(await cookies());
 
     try {
@@ -133,7 +136,7 @@ export const followCircle = async (circle: Circle, answers?: Record<string, stri
         console.error("Failed to follow circle", error);
         return {
             success: false,
-            message: (isUser ? "Failed to follow user" : "Failed to follow circle. ") + error?.toString(),
+            message: isUser ? "Failed to follow user." : "Failed to follow circle.",
         };
     }
 };

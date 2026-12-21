@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback } from "react";
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { AiOutlineRead } from "react-icons/ai";
 import { HiOutlineCheck, HiOutlineChevronDown } from "react-icons/hi";
@@ -24,6 +25,7 @@ import {
 import { motion } from "framer-motion";
 import { usePathname } from "next/navigation";
 import ContentPreview from "../layout/content-preview";
+import { useMeetingInvitations } from "@/components/modules/events/meeting-invitations";
 import { Content, ContentPreviewData, Location, PostDisplay, EventDisplay } from "@/models/models";
 import { TbFocus2 } from "react-icons/tb";
 import Onboarding from "../onboarding/onboarding";
@@ -173,7 +175,8 @@ const createMarkerPopupHtml = (content: Content): string => {
             384,
             72,
         ) ?? "/images/default-user-cover.png";
-    const openHref = getMarkerOpenHref(content);
+    // Keep meeting navigation inside the shared layout via the profile panel.
+    const openHref = String(content._id).startsWith("local-meeting-") ? undefined : getMarkerOpenHref(content);
     const openIcon = `<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>`;
     const zoomIcon = `<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`;
     const buttonStyle =
@@ -230,9 +233,10 @@ const createMarkerElement = (
     onClick: (content: Content) => void,
     onHover: (content: Content, element: HTMLElement) => void,
     onLeave: () => void,
+    initialsOnly = false,
 ): HTMLDivElement => {
     const theme = getMarkerTheme(content);
-    const imageUrl = getOptimizedImageUrl(getMarkerImageUrl(content), 64, 60);
+    const imageUrl = initialsOnly ? undefined : getOptimizedImageUrl(getMarkerImageUrl(content), 64, 60);
     const markerElement = document.createElement("div");
     markerElement.title = getMarkerTitle(content);
     markerElement.setAttribute("aria-label", markerElement.title);
@@ -311,14 +315,83 @@ const createMarkerElement = (
     return markerElement;
 };
 
+// Transient overlays stay separate from searchable Content and focused profile pins.
+type MeetingPin = {
+    id: string;
+    lng: number;
+    lat: number;
+    node: React.ReactNode;
+    profile?: Content;
+    speaking?: boolean;
+};
+type MeetingMapOptions = {
+    meetingPins?: MeetingPin[];
+    meetingFocus?: { lng: number; lat: number } | null;
+    onMeetingPoint?: (point: { lng: number; lat: number }) => void;
+};
+
+// Keep the ordinary marker, hover card and click handling. A video portal adds
+// only a muted picture to the existing face and leaves the audio in the layout.
+function MeetingProfilePin({
+    pin,
+    open,
+    hover,
+    leave,
+}: {
+    pin: MeetingPin;
+    open: (content: Content) => void;
+    hover: (content: Content, element: HTMLElement) => void;
+    leave: () => void;
+}) {
+    const holder = useRef<HTMLDivElement>(null);
+    const actions = useRef({ open, hover, leave });
+    actions.current = { open, hover, leave };
+    const [face, setFace] = useState<HTMLElement | null>(null);
+    useEffect(() => {
+        const element = createMarkerElement(
+            pin.profile!,
+            (content) => {
+                actions.current.leave();
+                actions.current.open(content);
+            },
+            (content, el) => actions.current.hover(content, el),
+            () => actions.current.leave(),
+            !("picture" in pin.profile! && pin.profile.picture),
+        );
+        element.style.position = "relative";
+        element.setAttribute("role", "button");
+        element.tabIndex = 0;
+        element.onkeydown = (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                element.click();
+            }
+        };
+        holder.current!.appendChild(element);
+        setFace(element.querySelector<HTMLElement>("[data-marker-face]"));
+        return () => {
+            element.remove();
+            actions.current.leave();
+        };
+    }, [pin.profile]);
+    return (
+        <div ref={holder} className={pin.speaking ? "live-pin talking" : "live-pin"}>
+            {face && pin.node && createPortal(pin.node, face)}
+        </div>
+    );
+}
+
 const MapBox = ({
+    meetingPins,
+    meetingFocus,
+    onMeetingPoint,
     mapboxKey,
     mapStylePreference,
     panelMode,
     windowWidth,
     windowHeight,
     feedPanelDocked,
-}: {
+}: MeetingMapOptions & {
     mapboxKey: string;
     mapStylePreference: MapStylePreference;
     panelMode?: string;
@@ -328,9 +401,12 @@ const MapBox = ({
 }) => {
     const mapContainer = useRef(null);
     const markerOverlay = useRef<HTMLDivElement | null>(null);
+    const meetingOverlay = useRef<HTMLDivElement | null>(null);
     const map = useRef<mapboxgl.Map | null>(null);
-    const [displayedContent] = useAtom(displayedContentAtom);
-    const [zoomContent, setZoomContent] = useAtom(zoomContentAtom);
+    const [ordinaryContent] = useAtom(displayedContentAtom);
+    const [ordinaryZoom, setZoomContent] = useAtom(zoomContentAtom);
+    const displayedContent = meetingPins ? undefined : ordinaryContent;
+    const zoomContent = meetingPins ? undefined : ordinaryZoom;
     const [lng, setLng] = useState(20);
     const [lat, setLat] = useState(20);
     const [zoom, setZoom] = useState(2.2);
@@ -409,9 +485,14 @@ const MapBox = ({
                 return;
             }
 
+            if (meetingOverlay.current) {
+                map.current?.flyTo({ center: content.location.lngLat, zoom: 3 });
+                closeMarkerPopup();
+                return;
+            }
             setZoomContent(content);
         },
-        [setZoomContent],
+        [setZoomContent, closeMarkerPopup],
     );
 
     const openMarkerPopup = useCallback(
@@ -478,6 +559,17 @@ const MapBox = ({
         const mapCenter = map.current.getCenter();
         const centerLngLat = { lng: mapCenter.lng, lat: mapCenter.lat };
         const isGlobe = map.current.getProjection?.()?.name === "globe";
+        const project = (lngLat: { lng: number; lat: number }) => {
+            const point = map.current!.project(lngLat);
+            const outside = point.x < -80 || point.x > width + 80 || point.y < -80 || point.y > height + 80;
+            const hidden = outside || (isGlobe && getAngularDistance(centerLngLat, lngLat) > Math.PI / 2);
+            return { point, hidden };
+        };
+        meetingOverlay.current?.querySelectorAll<HTMLElement>("[data-meeting-pin]").forEach((pin) => {
+            const { point, hidden } = project({ lng: Number(pin.dataset.lng), lat: Number(pin.dataset.lat) });
+            pin.style.display = hidden ? "none" : "";
+            pin.style.transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -100%)`;
+        });
 
         markersRef.current.forEach((marker, id) => {
             const content = markerContentRef.current.get(id);
@@ -491,10 +583,7 @@ const MapBox = ({
                 return;
             }
 
-            const point = map.current!.project(content.location.lngLat as any);
-            const isOutsideViewport = point.x < -80 || point.x > width + 80 || point.y < -80 || point.y > height + 80;
-            const isBehindGlobe = isGlobe && getAngularDistance(centerLngLat, lngLat) > Math.PI / 2;
-            const isHidden = isOutsideViewport || isBehindGlobe;
+            const { point, hidden: isHidden } = project(lngLat);
 
             marker.style.display = isHidden ? "none" : "";
             if (isHidden) {
@@ -538,8 +627,8 @@ const MapBox = ({
             container: mapContainer.current,
             style: MAP_STYLES[appliedMapStyleRef.current].url,
             projection: "globe",
-            center: [lng, lat],
-            zoom: zoom,
+            center: meetingOverlay.current ? [-22, 24] : [lng, lat],
+            zoom: meetingOverlay.current ? (windowWidth <= 768 ? 0.5 : 1.4) : zoom,
             //maxZoom: 12, // Limit maximum zoom to city level
         });
 
@@ -566,7 +655,7 @@ const MapBox = ({
         });
 
         map.current.on("render", syncMarkerPositions);
-    }, [mapContainer, lat, lng, zoom, mapboxKey, displayedContent, syncMarkerPositions]);
+    }, [mapContainer, lat, lng, zoom, mapboxKey, displayedContent, syncMarkerPositions, windowWidth]);
 
     useEffect(() => {
         if (!map.current) {
@@ -580,6 +669,43 @@ const MapBox = ({
         appliedMapStyleRef.current = mapStylePreference;
         map.current.setStyle(MAP_STYLES[mapStylePreference].url);
     }, [mapStylePreference]);
+
+    useEffect(() => {
+        if (meetingPins) syncMarkerPositions();
+    }, [meetingPins, syncMarkerPositions]);
+
+    useEffect(() => {
+        const instance = map.current;
+        if (!instance || !meetingOverlay.current || !onMeetingPoint) return;
+        const pick = (event: mapboxgl.MapMouseEvent) => {
+            const point = event.lngLat.wrap();
+            onMeetingPoint({ lng: +point.lng.toFixed(2), lat: +point.lat.toFixed(2) });
+        };
+        instance.getCanvas().style.cursor = "crosshair";
+        instance.on("click", pick);
+        return () => {
+            instance.off("click", pick);
+            instance.getCanvas().style.cursor = "";
+        };
+    }, [onMeetingPoint]);
+
+    useEffect(() => {
+        if (meetingFocus && meetingOverlay.current)
+            map.current?.flyTo({ center: [meetingFocus.lng, meetingFocus.lat], duration: 750 });
+    }, [meetingFocus]);
+
+    const compactMeeting = !!meetingPins && windowWidth <= 768;
+    useEffect(() => {
+        if (meetingOverlay.current) map.current?.setZoom(compactMeeting ? 0.5 : 1.4);
+    }, [compactMeeting]);
+
+    useEffect(() => {
+        if (!meetingOverlay.current) return;
+        return () => {
+            map.current?.remove();
+            map.current = null;
+        };
+    }, []);
 
     // Ensure Mapbox resizes when container size changes (handles animations and window resize)
     useEffect(() => {
@@ -780,6 +906,29 @@ const MapBox = ({
         }
     }, [contentPreview, pathname]);
 
+    // Decorate existing, authorized personal markers only. An invitation never supplies a position.
+    const invitations = useMeetingInvitations();
+    useEffect(() => {
+        if (meetingPins) return;
+        const handles = new Set(invitations.map(item => item.handle));
+        markersRef.current.forEach((element, id) => {
+            const item = markerContentRef.current.get(id);
+            const active = item && "circleType" in item && item.circleType === "user" &&
+                "handle" in item && typeof item.handle === "string" && handles.has(item.handle);
+            const badge = element.querySelector("[data-meeting-badge]");
+            if (!active) badge?.remove();
+            if (active && !badge) {
+                const icon = document.createElement("span");
+                icon.dataset.meetingBadge = "";
+                icon.title = "I möte nu";
+                icon.style.cssText = "position:absolute;right:-9px;top:-8px;border-radius:20px;box-shadow:0 2px 6px #0004;border:2px solid white;padding:4px;background:#13734c;color:white";
+                icon.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="1" y="5" width="15" height="14" rx="3"/><path d="M17 10l6-4v12l-6-4z"/></svg>';
+                element.appendChild(icon);
+            }
+            if (item) element.setAttribute("aria-label", getMarkerTitle(item) + (active ? " · I möte nu" : ""));
+        });
+    }, [invitations, displayedContent, zoomContent, meetingPins]);
+
     // Function to zoom in on user's location
     const zoomToUserLocation = useCallback(() => {
         navigator.geolocation.getCurrentPosition((position) => {
@@ -801,21 +950,57 @@ const MapBox = ({
             <div ref={mapContainer} className="map-container z-10" style={{ width: "100%", height: "100%" }} />
             <div
                 ref={markerOverlay}
-                className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
-                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 overflow-hidden ${meetingPins ? "z-40" : "z-20"}`}
+                aria-hidden={meetingPins ? undefined : true}
             />
-            {/* Add the button for zooming into the user's location */}
-            <div
-                className="fixed bottom-[90px] right-6 z-[50] cursor-pointer rounded-full bg-[#242424] p-[2px] hover:bg-[#304678e6] md:bottom-[40px]"
-                onClick={zoomToUserLocation}
-            >
-                <TbFocus2 className="m-[4px] text-white group-hover:text-white" size="30px" />
-            </div>
+            {meetingPins ? (
+                <div ref={meetingOverlay} className="pointer-events-none absolute inset-0 z-30 overflow-hidden">
+                    {meetingPins.map((pin) => (
+                        <div
+                            key={pin.id}
+                            data-meeting-pin
+                            data-lng={pin.lng}
+                            data-lat={pin.lat}
+                            className="pointer-events-auto absolute left-0 top-0"
+                        >
+                            {pin.profile ? (
+                                <MeetingProfilePin
+                                    pin={pin}
+                                    open={onMarkerClick}
+                                    hover={openMarkerPopup}
+                                    leave={closeMarkerPopup}
+                                />
+                            ) : (
+                                pin.node
+                            )}
+                        </div>
+                    ))}
+                    <button
+                        className="pointer-events-auto absolute bottom-12 right-4 rounded-full bg-white p-2 shadow"
+                        aria-label="Centrera mötet"
+                        onClick={() => map.current?.flyTo({ center: [-22, 24], zoom: compactMeeting ? 0.5 : 1.4 })}
+                    >
+                        <TbFocus2 size={26} />
+                    </button>
+                </div>
+            ) : (
+                <div
+                    className="fixed bottom-[90px] right-6 z-[50] cursor-pointer rounded-full bg-[#242424] p-[2px] hover:bg-[#304678e6] md:bottom-[40px]"
+                    onClick={zoomToUserLocation}
+                >
+                    <TbFocus2 className="m-[4px] text-white group-hover:text-white" size="30px" />
+                </div>
+            )}
         </div>
     );
 };
 
-export function MapDisplay({ mapboxKey }: { mapboxKey: string }) {
+export function MapDisplay({
+    mapboxKey,
+    meetingPins,
+    meetingFocus,
+    onMeetingPoint,
+}: { mapboxKey: string } & MeetingMapOptions) {
     const [, setMapboxKey] = useAtom(mapboxKeyAtom);
     const { windowWidth, windowHeight } = useWindowDimensions();
     const isMobile = windowWidth <= 768;
@@ -834,7 +1019,8 @@ export function MapDisplay({ mapboxKey }: { mapboxKey: string }) {
         pathname === "/explore" &&
         ((panelMode === "activity" && !feedPanelDocked) || panelMode === "events");
     const panelWidth = !isMobile && panelMode !== "none" && !isOverlayPanel ? desktopPanelWidth : 0;
-    const mapWidth = isMobile ? innerWidth : innerWidth - 72 - panelWidth;
+    const mapWidth = meetingPins ? "100%" : isMobile ? innerWidth : innerWidth - 72 - panelWidth;
+    const mapHeight = meetingPins ? "100%" : windowHeight - (isMobile ? 72 : 0) + "px";
     const prevWindowWidth = useRef(windowWidth);
     const isResizing = prevWindowWidth.current !== windowWidth;
 
@@ -897,26 +1083,32 @@ export function MapDisplay({ mapboxKey }: { mapboxKey: string }) {
     }
 
     return (
-        <div className="relative flex w-full flex-row overflow-hidden bg-[#2e4c6b]">
+        <div
+            className="relative flex w-full flex-row overflow-hidden bg-[#2e4c6b]"
+            style={meetingPins ? { height: "100%" } : undefined}
+        >
             {mapboxKey && (
                 <>
                     <div
                         className="relative"
                         style={{
                             width: mapWidth,
-                            height: windowHeight - (isMobile ? 72 : 0) + "px",
+                            height: mapHeight,
                             transition: widthTransition,
                         }}
                     ></div>
                     <div
-                        className={"fixed right-0 z-30"}
+                        className={meetingPins ? "absolute inset-0 z-30" : "fixed right-0 z-30"}
                         style={{
                             width: mapWidth,
-                            height: windowHeight - (isMobile ? 72 : 0) + "px",
+                            height: mapHeight,
                             transition: widthTransition,
                         }}
                     >
                         <MapBox
+                            meetingPins={meetingPins}
+                            meetingFocus={meetingFocus}
+                            onMeetingPoint={onMeetingPoint}
                             mapboxKey={mapboxKey}
                             mapStylePreference={mapStylePreference}
                             panelMode={panelMode}
@@ -947,24 +1139,27 @@ export function MapDisplay({ mapboxKey }: { mapboxKey: string }) {
                                         isMobile ? "bottom-full mb-2 mt-0" : "left-0"
                                     }`}
                                 >
-                                    {(Object.entries(MAP_STYLES) as [MapStylePreference, (typeof MAP_STYLES)[MapStylePreference]][]).map(
-                                        ([value, config]) => (
-                                            <button
-                                                key={value}
-                                                type="button"
-                                                role="menuitemradio"
-                                                aria-checked={mapStylePreference === value}
-                                                className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition hover:bg-white/10"
-                                                onClick={() => {
-                                                    setMapStylePreference(value);
-                                                    setIsMapStyleMenuOpen(false);
-                                                }}
-                                            >
-                                                <span>{config.label}</span>
-                                                {mapStylePreference === value ? <HiOutlineCheck size="16px" /> : null}
-                                            </button>
-                                        ),
-                                    )}
+                                    {(
+                                        Object.entries(MAP_STYLES) as [
+                                            MapStylePreference,
+                                            (typeof MAP_STYLES)[MapStylePreference],
+                                        ][]
+                                    ).map(([value, config]) => (
+                                        <button
+                                            key={value}
+                                            type="button"
+                                            role="menuitemradio"
+                                            aria-checked={mapStylePreference === value}
+                                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition hover:bg-white/10"
+                                            onClick={() => {
+                                                setMapStylePreference(value);
+                                                setIsMapStyleMenuOpen(false);
+                                            }}
+                                        >
+                                            <span>{config.label}</span>
+                                            {mapStylePreference === value ? <HiOutlineCheck size="16px" /> : null}
+                                        </button>
+                                    ))}
                                 </div>
                             )}
                         </div>

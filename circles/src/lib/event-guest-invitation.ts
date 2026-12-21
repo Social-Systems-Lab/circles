@@ -1,13 +1,18 @@
-import type { Event, EventGuestInvitation } from "@/models/models";
+import { eventMeetingUrl, externalMeetingUrl } from "./event-meeting";
+import type { Event, EventDisplay, EventGuestInvitation } from "@/models/models";
 
 export const MAX_GUEST_INVITE_RECIPIENTS = 10;
 export const GUEST_INVITATION_PATH = "/event-invitations";
 export const GUEST_INVITATION_TOKEN = /^[a-f0-9]{64}$/;
 
-export type GuestInvitationPreview = Pick<
-    Event,
-    "title" | "description" | "location" | "isVirtual" | "isHybrid" | "virtualUrl" | "startAt" | "endAt" | "allDay"
+type GuestMeeting = Partial<
+    Pick<EventDisplay, "_id" | "stage" | "occurrenceId" | "isOccurrenceCancelled" | "kamooniMeeting">
 >;
+export type GuestInvitationPreview = GuestMeeting &
+    Pick<
+        Event,
+        "title" | "description" | "location" | "isVirtual" | "isHybrid" | "virtualUrl" | "startAt" | "endAt" | "allDay"
+    >;
 
 export const guestResponseLabel = {
     pending: "Awaiting response",
@@ -21,24 +26,17 @@ export function isGuestResponse(value: unknown): value is Exclude<EventGuestInvi
 }
 
 export function guestInvitationDetails(
-    event: Pick<Event, "title" | "description" | "location" | "isHybrid" | "isVirtual" | "virtualUrl">,
+    event: GuestMeeting & Pick<Event, "title" | "description" | "location" | "isHybrid" | "isVirtual" | "virtualUrl">,
+    meetingOrigin?: string,
 ): EventGuestInvitation["details"] {
     const address = [event.location?.street, event.location?.city, event.location?.region, event.location?.country]
         .filter(Boolean)
         .join(", ");
-    let meetingUrl = "";
-    if ((event.isVirtual || event.isHybrid) && event.virtualUrl) {
-        try {
-            const url = new URL(event.virtualUrl);
-            const kamooniHost = url.hostname === "kamooni.org" || url.hostname.endsWith(".kamooni.org");
-            const circleContent = /^\/(?:circles|chat|private-media|storage)(?:\/|$)/i.test(url.pathname);
-            if (url.protocol === "https:" && !url.username && !url.password && !(kamooniHost && circleContent)) {
-                meetingUrl = url.href;
-            }
-        } catch {
-            // Historical events can contain incomplete meeting URLs.
-        }
-    }
+    const meetingUrl = event.kamooniMeeting
+        ? eventMeetingUrl(event, meetingOrigin)
+        : event.isVirtual || event.isHybrid
+          ? externalMeetingUrl(event.virtualUrl)
+          : "";
 
     const description = (event.description || "")
         .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
@@ -56,9 +54,9 @@ export function guestInvitationDetails(
     };
 }
 
-export function guestInvitationPreviewKey(event: GuestInvitationPreview): string {
+export function guestInvitationPreviewKey(event: GuestInvitationPreview, meetingOrigin?: string): string {
     return JSON.stringify([
-        guestInvitationDetails(event),
+        guestInvitationDetails(event, meetingOrigin),
         new Date(event.startAt).getTime(),
         new Date(event.endAt).getTime(),
         !!event.allDay,

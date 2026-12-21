@@ -1,5 +1,6 @@
 import { accessGuestInvitation } from "@/lib/data/event-guest-invitations";
 import { formatGuestInvitationWhen, guestResponseLabel, isGuestResponse } from "@/lib/event-guest-invitation";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
 import { eventCalendarResponse } from "@/lib/event-ics";
 import { readJsonBodyLimited } from "@/lib/security/bounded-input";
 
@@ -112,6 +113,8 @@ export function guestInvitationPage() {
         if (data.meetingUrl) {
           const meeting = document.getElementById('meeting');
           meeting.href = data.meetingUrl;
+          if (meeting.origin === location.origin && meeting.pathname.startsWith("/meet/")) meeting.textContent="Open Kamooni video meeting";
+          if (meeting.pathname === "/dev/meeting" && meeting.origin === location.origin) meeting.textContent="Open Kamooni video meeting (local computer)";
           meeting.hidden = false;
         }
         invitation.hidden = false;
@@ -164,12 +167,17 @@ export async function handleGuestInvitationRequest(request: Request, access = ac
         if (!invitation) return new Response(null, { status: 404, headers });
         const { details, schedule, status, calendarId } = invitation;
         if (operation === "calendar") {
+            const origin = configuredMeetingOrigin(process.env);
             const calendar = eventCalendarResponse({
                 ...schedule,
                 title: details.title,
                 description: [details.description, details.meetingUrl].filter(Boolean).join("\n\n"),
                 location: details.location,
-                uid: `guest-event-${calendarId}@${new URL(process.env.CIRCLES_URL || request.url).hostname}`,
+                url:
+                    origin && (details.meetingUrl?.startsWith(origin + "/dev/meeting?event=") || details.meetingUrl?.startsWith(origin + "/meet/"))
+                        ? details.meetingUrl
+                        : undefined,
+                uid: `guest-event-${calendarId}@${process.env.CIRCLES_URL ? new URL(process.env.CIRCLES_URL).hostname : "kamooni"}`,
             });
             for (const [key, value] of Object.entries(headers)) calendar.headers.set(key, value);
             return calendar;

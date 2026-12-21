@@ -15,8 +15,9 @@ async function main() {
         encoding: "utf8",
     })
         .trim()
-        .split("\n")
-        .filter(Boolean);
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((file) => file.split(path.sep).join("/"));
     assert.deepEqual(
         new Set(matches),
         allowedDirectSaveFile,

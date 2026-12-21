@@ -115,6 +115,7 @@ mock.module("./event", () => ({
             ? {
                   ...event,
                   seriesId: eventId,
+                  occurrenceId,
                   occurrenceKey: occurrenceStart.getTime(),
                   startAt: occurrenceStart,
                   endAt: new Date(occurrenceStart.getTime() + 3_600_000),
@@ -307,6 +308,8 @@ test("an occurrence CTA is scoped to the invited meeting and hidden without secr
 
 test("invites to private occurrences use the meeting date and lose pending visibility on an RSVP", async () => {
     event.visibility = "private";
+    event.kamooniMeeting = true;
+    event.isVirtual = true;
     const now = new Date();
     occurrences.push({
         seriesId: eventId,
@@ -318,7 +321,27 @@ test("invites to private occurrences use the meeting date and lose pending visib
         updatedAt: now,
         sentAt: now,
     });
-    await emailNewEventInvitation(occurrenceId, circleId, recipient);
+    const env: Record<string, string | undefined> = process.env;
+    const previous = {
+        NODE_ENV: env.NODE_ENV,
+        CIRCLES_URL: env.CIRCLES_URL,
+        KAMOONI_MAP_MEETING: env.KAMOONI_MAP_MEETING,
+    };
+    try {
+        Object.assign(env, {
+            NODE_ENV: "development",
+            CIRCLES_URL: "http://localhost:3214",
+            KAMOONI_MAP_MEETING: "site",
+        });
+        await emailNewEventInvitation(occurrenceId, circleId, recipient);
+    } finally {
+        for (const [k, v] of Object.entries(previous)) {
+            if (v === undefined) delete env[k];
+            else env[k] = v;
+        }
+    }
+    assert.equal(mail[0]?.templateModel.meetingUrl, "http://localhost:3214/dev/meeting?event=" + occurrenceId);
+    assert.equal(mail[0]?.templateModel.meetingEventId, occurrenceId);
     assert.equal(mail.length, 1);
     assert.match(mail[0].templateModel.actionUrl, new RegExp(`/events/${occurrenceId}\\?respond=1`));
     assert.deepEqual(

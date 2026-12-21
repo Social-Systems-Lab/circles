@@ -1,0 +1,34 @@
+name: Meeting access
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/meeting-access.yml"
+      - "circles/src/app/meet/**"
+      - "circles/src/app/dev/meeting/**"
+      - "circles/src/lib/event-meeting.ts"
+      - "circles/src/lib/meeting-bridge-auth.ts"
+      - "circles/src/components/modules/events/event-join-state.ts"
+      - "circles/scripts/livekit-local/verify-production.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  meeting-access:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: circles
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the production app without runtime secrets
+        run: docker build --build-arg KAMOONI_DEPLOYMENT_ROLE=production -t kamooni-meetings-app:local-candidate .
+      - name: Test guest access against synthetic events on an isolated network
+        run: |
+          docker pull mongo:7.0
+          node scripts/livekit-local/verify-production.mjs

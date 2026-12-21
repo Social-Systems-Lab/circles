@@ -40,6 +40,7 @@ export type ImageItem = {
 };
 
 type MultiImageUploaderProps = {
+    locale?: "sv" | "en";
     initialImages?: Media[]; // Existing images to load
     onChange: (items: ImageItem[]) => void; // Callback when images change
     maxImages?: number;
@@ -50,6 +51,7 @@ type MultiImageUploaderProps = {
 };
 
 export function MultiImageUploader({
+    locale,
     initialImages = [],
     onChange,
     maxImages = 10,
@@ -221,7 +223,7 @@ export function MultiImageUploader({
                         e.stopPropagation(); // Prevent dnd listeners from firing
                         removeImage(image.id);
                     }}
-                    aria-label="Remove image"
+                    aria-label={locale === "sv" ? "Ta bort bild" : "Remove image"}
                 >
                     <X className={cn(previewMode === "large" ? "h-4 w-4" : "h-3 w-3")} />
                 </Button>
@@ -231,7 +233,7 @@ export function MultiImageUploader({
                 <button
                     {...attributes}
                     {...listeners}
-                    aria-label="Drag handle"
+                    aria-label={locale === "sv" ? "Dra för att flytta" : "Drag handle"}
                     className={cn(
                         "absolute z-10 cursor-grab touch-none rounded-full bg-gray-900/50 p-1 text-white hover:bg-gray-900/75 active:cursor-grabbing",
                         previewMode === "large" ? "left-2 top-2" : "left-1 top-1",
@@ -334,14 +336,18 @@ export function MultiImageUploader({
                 <div className="flex flex-col items-center justify-center space-y-2">
                     <UploadCloud className="h-10 w-10 text-gray-400" />
                     <p className="text-sm text-gray-600">
-                        <span className="font-semibold text-indigo-600">Click to upload</span> or drag and drop
+                        {locale === "sv" ? (
+                            <><span className="font-semibold text-[hsl(var(--button-primary))]">Välj bilder</span> eller dra dem hit</>
+                        ) : (
+                            <><span className="font-semibold text-indigo-600">Click to upload</span> or drag and drop</>
+                        )}
                     </p>
-                    <p className="text-xs text-gray-500">Images (up to {maxImages})</p>
+                    <p className="text-xs text-gray-500">{locale === "sv" ? `Högst ${maxImages} bilder` : `Images (up to ${maxImages})`}</p>
                 </div>
                 {dragging &&
                     !isDragActive && ( // Show overlay only when dragging files over the window but not the dropzone itself
                         <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-gray-200/75">
-                            <p className="text-lg font-semibold text-gray-700">Drop images here</p>
+                            <p className="text-lg font-semibold text-gray-700">{locale === "sv" ? "Släpp bilderna här" : "Drop images here"}</p>
                         </div>
                     )}
             </div>

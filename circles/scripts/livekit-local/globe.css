@@ -1,0 +1,503 @@
+.meeting {
+    width: min(1160px, 94vw);
+    padding: clamp(16px, 3.5vh, 38px) 0;
+}
+.meeting .title {
+    margin-bottom: 20px;
+}
+.meeting h1 {
+    font-size: clamp(1.7rem, 3.2vw, 2.4rem);
+    margin-top: 4px;
+}
+.meeting .controls {
+    padding: 16px 0;
+}
+.views {
+    display: flex;
+    margin-left: auto;
+    padding: 4px;
+    border-radius: 16px;
+    background: #dfe9df;
+}
+.views button {
+    background: none;
+    color: #426156;
+    min-height: 40px;
+    padding: 6px 18px;
+    border-radius: 12px;
+}
+.views button[aria-pressed="true"] {
+    background: white;
+    color: #185e46;
+    box-shadow: 0 2px 6px #143f3320;
+}
+.atlas {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(220px, 23%, 270px);
+    gap: 10px;
+    height: clamp(410px, 59vh, 650px);
+}
+.atlas .filmstrip {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 10px;
+}
+.atlas .stage {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    border-radius: 20px;
+    gap: 8px;
+    grid-template-columns: 1fr;
+    grid-auto-rows: minmax(125px, 1fr);
+    background: transparent;
+}
+.atlas .tile {
+    min-height: 0;
+    border-radius: 18px;
+}
+.atlas .badge {
+    bottom: 10px;
+    left: 10px;
+    font-size: 0.82rem;
+    padding: 5px 10px;
+}
+.atlas .tile .avatar {
+    width: 64px;
+    height: 64px;
+    font-size: 1.75rem;
+}
+.sharing {
+    padding: 12px;
+    background: #e6ede5;
+    border-radius: 18px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: stretch;
+}
+.sharing span {
+    color: #355948;
+    font-size: 0.85rem;
+}
+.sharing button {
+    font-size: 0.91rem;
+    min-height: 44px;
+    padding: 6px;
+}
+.sharing button[aria-pressed="true"] {
+    background: white;
+    border-color: #acc7b9;
+    color: #125b42;
+}
+.cinema .sharing {
+    margin: 10px auto 0;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 4px;
+    background: none;
+}
+.cinema .sharing button {
+    padding: 6px 14px;
+}
+.space {
+    isolation: isolate;
+    position: relative;
+    overflow: hidden;
+    border-radius: 24px;
+    container-type: size;
+    background: radial-gradient(ellipse at 42% 42%, #17504f 0%, #0a3436 48%, #07282d 76%, #071f25);
+    color: #e7fff8;
+    box-shadow: inset 0 0 0 1px #ffffff12;
+}
+.sky,
+.drag,
+.world canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.sky i {
+    position: absolute;
+    height: 2px;
+    width: 2px;
+    background: #c4f6e1;
+    box-shadow: 0 0 4px #b4e8d5;
+}
+.sky i:nth-child(9n) {
+    height: 4px;
+    width: 4px;
+    background: #ffdd85;
+}
+.world {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 100cqmin;
+    aspect-ratio: 1;
+}
+.drag {
+    touch-action: none;
+    cursor: grab;
+}
+.drag:active {
+    cursor: grabbing;
+}
+.drag:focus-visible {
+    outline: 2px dotted #a8c9bc;
+    outline-offset: -6px;
+}
+.orbit {
+    position: absolute;
+    left: -19%;
+    top: 30%;
+    width: 138%;
+    height: 40%;
+    border-radius: 100%;
+    border: 1px solid #beeadd48;
+    transform: rotate(-24deg);
+}
+.orbit:before,
+.orbit:after {
+    content: "";
+    position: absolute;
+    background: #ffdc76;
+    width: 7px;
+    aspect-ratio: 1;
+    border-radius: 100%;
+    left: 1.5%;
+    top: 63%;
+    box-shadow: 0 0 12px #ffc545;
+}
+.orbit:after {
+    left: 98.5%;
+    top: 35%;
+    width: 5px;
+}
+.anchor {
+    position: absolute;
+    z-index: 1;
+    pointer-events: none;
+}
+.anchor:before {
+    content: "";
+    position: absolute;
+    top: -3px;
+    left: -3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 0 0 3px #09393980;
+}
+.anchor:after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    left: -1px;
+    width: 2px;
+    height: 16px;
+    background: white;
+}
+.south:after {
+    bottom: auto;
+    top: 0;
+}
+.south .pin {
+    top: 12px;
+    bottom: auto;
+    flex-direction: column-reverse;
+}
+.pin {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    bottom: 12px;
+    left: 0;
+    translate: -50% 0;
+    gap: 3px;
+    pointer-events: auto;
+    padding: 0;
+    background: none;
+    color: white;
+    border: 0;
+    filter: drop-shadow(0 3px 6px #05251e60);
+}
+.face {
+    position: relative;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    width: clamp(47px, 12cqmin, 74px);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    border: 3px solid white;
+    background: #133e36;
+}
+.face video {
+    object-fit: cover;
+    inset: 0;
+}
+.face .avatar {
+    width: 100%;
+    height: 100%;
+    font-size: clamp(1.2rem, 4.7cqmin, 2rem);
+}
+.pin-label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: #0b3734;
+    border-radius: 20px;
+    padding: 2px 11px;
+    font-size: 0.84rem;
+    line-height: 1.45;
+}
+.pin-label svg:not(.landscape) {
+    width: 15px;
+    height: 15px;
+}
+.talking .face {
+    border-color: #ffda61;
+    box-shadow:
+        0 0 0 4px #105041,
+        0 0 0 8px #ffdb61,
+        0 0 0 15px #ffdb614f;
+}
+.talking .pin-label {
+    background: #ffda61;
+    color: #183d34;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .talking .face {
+        animation: voice 1.15s ease-in-out infinite alternate;
+    }
+    @keyframes voice {
+        to {
+            box-shadow:
+                0 0 0 4px #105041,
+                0 0 0 7px #ffdb61,
+                0 0 0 22px #ffdb610c;
+        }
+    }
+}
+.drag-hint,
+.empty-globe {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    left: 20px;
+    bottom: 18px;
+    color: #c2dcd4;
+    font-size: 0.84rem;
+    pointer-events: none;
+}
+.empty-globe {
+    bottom: auto;
+    top: 20px;
+    color: white;
+    background: #143630ed;
+    border-radius: 14px;
+    padding: 8px 12px;
+}
+.navigation {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    display: grid;
+    gap: 5px;
+    z-index: 2;
+}
+.navigation button,
+.profile button {
+    width: 40px;
+    min-height: 40px;
+    padding: 0;
+    border-radius: 12px;
+}
+.navigation button {
+    background: #174a47;
+    border: 1px solid #e6fff532;
+}
+.profile {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 3;
+    min-width: 198px;
+    padding: 18px 22px;
+    border-radius: 18px;
+    background: #fbfcf4;
+    color: #143f33;
+    box-shadow: 0 10px 24px #03222166;
+}
+.profile button {
+    position: absolute;
+    right: 6px;
+    top: 6px;
+    background: none;
+    color: #19443e;
+}
+.profile h2 {
+    margin-top: 9px;
+    font-size: 1.45rem;
+}
+.profile span {
+    font-size: 0.84rem;
+    color: #4d645c;
+}
+.profile p {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-top: 1px solid #d5dfd9;
+    padding-top: 10px;
+    margin: 12px 0 0;
+    font-weight: 600;
+    color: #145d46;
+}
+@media (max-width: 760px) {
+    .meeting {
+        width: 94vw;
+        padding-top: 12px;
+    }
+    .meeting .title {
+        gap: 10px;
+        margin-bottom: 12px;
+    }
+    .meeting .title > .secondary {
+        font-size: 0.8rem;
+        padding: 7px 10px;
+        min-height: 38px;
+    }
+    .views {
+        order: 3;
+        flex: 0 0 100%;
+        padding: 3px;
+    }
+    .views button {
+        flex: 1;
+        min-height: 34px;
+    }
+    .atlas {
+        height: auto;
+        grid-template-columns: 1fr;
+        gap: 6px;
+    }
+    .space {
+        height: clamp(290px, 42svh, 440px);
+        border-radius: 18px;
+    }
+    .atlas .stage {
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        grid-auto-rows: 100px;
+        flex: auto;
+        max-height: 100px;
+    }
+    .atlas .tile .avatar {
+        height: 39px;
+        width: 39px;
+        font-size: 1.2rem;
+    }
+    .atlas .badge {
+        font-size: 0.7rem;
+        bottom: 3px;
+        left: 5px;
+        padding: 2px 6px;
+        gap: 4px;
+    }
+    .atlas .badge svg:not(.landscape) {
+        width: 13px;
+        height: 13px;
+    }
+    .atlas .filmstrip {
+        gap: 6px;
+    }
+    .sharing,
+    .cinema .sharing {
+        padding: 5px 7px 5px 12px;
+        display: flex;
+        align-items: center;
+        flex-direction: row;
+        justify-content: space-between;
+        gap: 5px;
+    }
+    .sharing button,
+    .cinema .sharing button {
+        padding: 4px 8px;
+        font-size: 0.81rem;
+        min-height: 40px;
+        flex-shrink: 0;
+        gap: 5px;
+    }
+    .sharing span {
+        font-size: 0.76rem;
+        text-align: left;
+    }
+    .drag-hint {
+        font-size: 0.74rem;
+        left: 12px;
+        bottom: 10px;
+    }
+    .navigation {
+        bottom: 7px;
+        right: 7px;
+        gap: 3px;
+    }
+    .navigation button {
+        width: 34px;
+        min-height: 34px;
+    }
+    .meeting .controls {
+        padding: 10px 0;
+        gap: 5px;
+    }
+    .meeting .controls button {
+        font-size: 0.82rem;
+        gap: 5px;
+        padding: 6px 8px;
+        min-height: 42px;
+    }
+    .empty-globe {
+        top: 10px;
+        left: 10px;
+        font-size: 0.76rem;
+    }
+    .pin-label {
+        font-size: 0.74rem;
+    }
+    .profile {
+        top: auto;
+        bottom: 10px;
+        left: 10px;
+        padding: 12px 16px;
+        min-width: 170px;
+    }
+    .profile h2 {
+        margin-top: 3px;
+        font-size: 1.15rem;
+    }
+    .profile p {
+        margin-top: 5px;
+        padding-top: 5px;
+    }
+}
+@media (max-width: 390px) {
+    .meeting h1 {
+        font-size: 1.42rem;
+    }
+    .meeting .controls button {
+        flex-direction: column;
+        gap: 1px;
+        flex: 1;
+        padding: 6px 3px;
+        font-size: 0.77rem;
+    }
+}
