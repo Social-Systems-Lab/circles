@@ -80,19 +80,29 @@ try {
         const identity=await call('/dev/meeting/identity','circles:3000','a');
         assert.equal(identity.code,200);
         assert.deepEqual(JSON.parse(identity.body),{guest:true});
-        const entry=await call('/meet/new','kamooni.org');
-        assert.match(entry.redirect??'',/login.*meet/i);
         const page=await call('/meet/'+'a'.repeat(24),'kamooni.org');
         assert.equal(page.code,200);
         assert.ok(!page.body.includes(process.env.KAMOONI_MEETING_BRIDGE));
         assert.ok(!page.body.includes('Synthetic event'));
-        console.log('Private handlers, planning redirect and event shell OK');
+        console.log('Private handlers and event shell OK');
         for (const [letter,status,allowed] of [['a',200,true],['b',404],['c',404],['d',200,false],['e',200,false],['f',404]]) {
             const result=await call(event,'circles:3000',letter);
             assert.equal(result.code,status,'unexpected status '+letter+': '+result.code);
             if (status===200) assert.equal(JSON.parse(result.body).allowed,allowed,'access '+letter);
         }
         console.log('Public, private, cancelled, login-required, expired and external event policies OK');
+        // Next may already have sent the layout when redirect() resolves. In that case
+        // the redirect travels in the streamed document instead of an HTTP header.
+        const entry=await call('/meet/new','kamooni.org');
+        const target='/login?redirectTo=%2Fmeet%2Fnew';
+        const redirect=entry.code===307 && entry.redirect===target;
+        const refresh=entry.body.match(/<meta[^>]*id="__next-page-redirect"[^>]*>/i)?.[0];
+        const streamed=entry.code===200 && (
+            refresh?.includes('content="1;url='+target+'"') ||
+            entry.body.includes('NEXT_REDIRECT;replace;'+target+';307;')
+        );
+        assert.ok(redirect || streamed,'missing planning login redirect, status '+entry.code);
+        console.log('Planning redirect returns to /meet/new after login');
     `));
 } finally {
     for (const id of containers.reverse()) docker("rm", "-f", id);
