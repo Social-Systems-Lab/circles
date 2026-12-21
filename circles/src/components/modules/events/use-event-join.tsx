@@ -11,7 +11,8 @@ export const useMeetingOrigin = () => useContext(SiteContext);
 export const useLocalMeetings = () => !!useMeetingOrigin();
 
 export function useEventJoin(event: EventDisplay, options: Parameters<typeof getEventJoinState>[1]) {
-    const local = useLocalMeetings();
+    const origin = useMeetingOrigin();
+    const local = !!origin;
     const internal = local && event.kamooniMeeting === true;
     const [now, setNow] = useState<Date>();
     useEffect(() => {
@@ -31,5 +32,5 @@ export function useEventJoin(event: EventDisplay, options: Parameters<typeof get
             isMissingLink: false,
             title: "Kontrollerar mötestid…",
         };
-    return getEventJoinState(event, { ...options, local, now });
+    return getEventJoinState(event, { ...options, local, origin, now });
 }

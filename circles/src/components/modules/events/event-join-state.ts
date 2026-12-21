@@ -1,4 +1,5 @@
 import { eventMeetingPath, getMeetingEventId } from "@/lib/event-meeting";
+import { eventEndDate } from "@/lib/event-dates";
 import type { EventDisplay } from "@/models/models";
 
 export const EVENT_JOIN_OPEN_MINUTES = 15;
@@ -18,11 +19,14 @@ type GetEventJoinStateOptions = {
     missingLinkLabel?: string;
     now?: Date;
     local?: boolean;
+    origin?: string;
 };
 
 export function eventJoinEnd(event: EventDisplay) {
-    const end = event.endAt && new Date(event.endAt).getTime();
-    return Number.isFinite(end) ? end : new Date(event.startAt).getTime() + DEFAULT_JOIN_WINDOW_AFTER_START_MS;
+    const end = eventEndDate(event)?.getTime();
+    return end !== undefined && Number.isFinite(end)
+        ? end
+        : new Date(event.startAt).getTime() + DEFAULT_JOIN_WINDOW_AFTER_START_MS;
 }
 
 export function getEventJoinState(
@@ -32,6 +36,7 @@ export function getEventJoinState(
         missingLinkLabel = "Missing link",
         now = new Date(),
         local = false,
+        origin,
     }: GetEventJoinStateOptions = {},
 ): EventJoinState | null {
     if (!event.isVirtual && !(local && event.isHybrid)) {
@@ -40,7 +45,7 @@ export function getEventJoinState(
 
     const internal = local && event.kamooniMeeting === true;
     const id = getMeetingEventId(event);
-    const href = internal ? eventMeetingPath(id) : event.virtualUrl?.trim();
+    const href = internal ? eventMeetingPath(id, origin) : event.virtualUrl?.trim();
     if (!event.isVirtual && !internal && !href) return null;
     const start = event.startAt ? new Date(event.startAt as any) : null;
 

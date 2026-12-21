@@ -54,6 +54,86 @@ const stagingConfig = {
     CIRCLES_URL: "https://staging.kamooni.org",
 };
 
+test("Mailpit renders staging meeting links only for the exact invited occurrence", async () => {
+    const origin = stagingConfig.CIRCLES_URL;
+    const id = "a".repeat(24) + "_1899000000000";
+    const link = origin + "/meet/" + id;
+    const env = { ...stagingConfig, NODE_ENV: "production", KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4) };
+    for (const guest of [true, false]) {
+        const h = harness("staging", env);
+        const fragment = "#" + "b".repeat(64);
+        const options = {
+            to: "fixture@example.invalid",
+            templateAlias: guest ? "event-guest-invitation" : "event-invitation",
+            templateModel: {
+                title: "Test", when: "5 March 2030", location: "Hybrid", description: "",
+                meetingUrl: link, meetingEventId: id,
+                actionUrl: guest ? origin + "/event-invitations" + fragment :
+                    origin + "/circles/demo/events/" + id + "?respond=1#event-rsvp",
+                calendarUrl: origin + "/event-invitations?download=ics" + fragment,
+            },
+        };
+        await sendEmailWithDependencies(options, h.dependencies);
+        const { message } = h.captured[0] as { message: { text: string; html: string } };
+        assert.ok(message.text.includes(link) && message.html.includes('href="' + link + '"'));
+        assert.doesNotMatch(message.text, /localhost|local meeting/i);
+        await assert.rejects(sendEmailWithDependencies(options, harness("staging", stagingConfig).dependencies));
+        options.templateModel.meetingUrl = link + "1";
+        await assert.rejects(sendEmailWithDependencies(options, h.dependencies));
+        assert.equal(h.calls.mailpit, 1);
+        assert.equal(h.calls.postmark, 0);
+    }
+});
+
+test("production invitations render only the configured occurrence and never send staging or tokenized links", async () => {
+    const origin = "https://kamooni.org";
+    const target = "a".repeat(24) + "_1899000000000";
+    const link = origin + "/meet/" + target;
+    const fragment = "#" + "b".repeat(64);
+    const env = {
+        EMAIL_TRANSPORT: "postmark",
+        POSTMARK_API_TOKEN: "fake-token",
+        POSTMARK_SENDER_EMAIL: "sender@example.invalid",
+        CIRCLES_URL: origin,
+        NODE_ENV: "production",
+        KAMOONI_MEETING_TARGET: "production",
+        KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4),
+    };
+    for (const guest of [true, false]) {
+        let delivered = 0;
+        const h = harness("production", env, {
+            sendPostmark: async (_, __, rendered) => {
+                assert.ok(rendered?.text.split("\n").includes(link));
+                assert.ok(rendered?.html.includes('href="' + link + '"'));
+                delivered++;
+            },
+        });
+        const options = {
+            to: "fixture@example.invalid",
+            templateAlias: guest ? "event-guest-invitation" : "event-invitation",
+            templateModel: {
+                title: "Test", when: "5 March 2030", location: "Hybrid", description: "",
+                meetingUrl: link, meetingEventId: target,
+                actionUrl: guest ? origin + "/event-invitations" + fragment :
+                    origin + "/circles/demo/events/" + target + "?respond=1#event-rsvp",
+                calendarUrl: origin + "/event-invitations?download=ics" + fragment,
+            },
+        };
+        await sendEmailWithDependencies(options, h.dependencies);
+        for (const meetingUrl of [link + "1", link + "?ticket=oops", link.replace(origin, stagingConfig.CIRCLES_URL)]) {
+            await assert.rejects(sendEmailWithDependencies({
+                ...options, templateModel: { ...options.templateModel, meetingUrl },
+            }, h.dependencies), EmailDeliveryError);
+        }
+        await assert.rejects(sendEmailWithDependencies(options, {
+            ...h.dependencies, env: { ...env, KAMOONI_MEETINGS_ENABLED: "false" },
+        }), EmailDeliveryError);
+        assert.equal(delivered, 1);
+    }
+});
+
 test("local guest and member invitations render the validated room separately from RSVP", async () => {
     const origin = "http://localhost:3214";
     const target = "a".repeat(24) + "_1899000000000";

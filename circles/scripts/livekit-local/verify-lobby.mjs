@@ -78,7 +78,11 @@ export async function verifyLobby({ a, b, db, client, open, click, shown, captur
             allowMeetingGuests: true,
         };
         const insert = async (patch) => String((await db.Events.insertOne({ ...data, ...patch })).insertedId);
-        const id = await insert({}),
+        const allDay = new Date();
+        allDay.setUTCHours(0, 0, 0, 0);
+        const id = await insert(
+                process.argv.includes("--follow") ? { allDay: true, startAt: allDay, endAt: allDay } : {},
+            ),
             priv = await insert({ visibility: "private" }),
             closed = await insert({ allowMeetingGuests: false }),
             draft = await insert({ stage: "draft" });
@@ -106,6 +110,61 @@ export async function verifyLobby({ a, b, db, client, open, click, shown, captur
         await click(host, "Var värd");
         await click(host, "Starta som värd");
         await shown(host, below);
+        if (process.argv.includes("--follow")) {
+            const state = (await api(id)).event;
+            assert.equal(state.ends, +allDay + 86400000 - 1);
+            const reader = await page(false, b.cookie);
+            await go(reader, link);
+            await click(reader, "Delta");
+            await shown(reader, "Syns som " + b.name);
+            await click(reader, "Bekräfta och delta");
+            await shown(reader, "Kamera av");
+            const button = host.getByRole("button", { name: "Visa profil för " + b.name, exact: true });
+            await button.first().waitFor();
+            await click(reader, "Visa mig på kartan");
+            await click(reader, "Välj punkt på globen");
+            const canvas = reader.locator("canvas.mapboxgl-canvas");
+            const box = await canvas.boundingBox();
+            await canvas.click({ position: { x: box.width * 0.61, y: box.height * 0.5 } });
+            await click(reader, "Dela vald punkt");
+            await shown(reader, "Dölj mig på kartan");
+            const pin = host.locator(".live-pin").getByRole("button", { name: b.name, exact: true });
+            await pin.click();
+            const panel = host.locator("[data-meeting-preview]");
+            const profile = panel.getByRole("link", { name: "Öppna Kamooni-profil" });
+            assert.equal(await profile.getAttribute("href"), "/circles/" + b.handle + "/home");
+            const follow = panel.getByRole("button", { name: "Follow", exact: true });
+            await follow.click();
+            await follow.waitFor({ state: "hidden" });
+            assert.equal(await db.Members.countDocuments({ userDid: a.owned.did, circleId: b.id }), 1);
+            assert.equal(
+                await db.UserRelationships.countDocuments({
+                    fromDid: a.owned.did,
+                    toDid: b.owned.did,
+                    isFollowing: true,
+                }),
+                1,
+            );
+            await click(host, "Stäng profil");
+            await click(host, "Video");
+            await button.click();
+            await panel.locator('[title="Add bookmark"]').waitFor();
+            assert.equal(await follow.count(), 0);
+            await click(host, "Stäng profil");
+            await click(reader, "Lämna");
+            const visitor = await page(false);
+            await go(visitor, link);
+            await click(visitor, "Delta");
+            await visitor.getByLabel("Gästnamn (valfritt)").fill("Lin");
+            await click(visitor, "Bekräfta och delta");
+            await host.getByRole("button", { name: "Visa profil för Lin · Gäst", exact: true }).click();
+            await panel.getByText("Lin · Gäst", { exact: true }).first().waitFor();
+            assert.equal(await follow.count(), 0);
+            await click(visitor, "Lämna");
+            await click(host, "Lämna");
+            log("all-day event, follow from meeting, persisted membership, re-open and guest card OK");
+            return;
+        }
         await click(host, "Video");
         if (process.argv.includes("--dock")) {
             const restore = host.getByRole("button", { name: "Tillbaka till mötet" });
@@ -236,6 +295,11 @@ export async function verifyLobby({ a, b, db, client, open, click, shown, captur
                 .close()
                 .catch(() => {});
         await db.Events.deleteMany(own);
+        if (process.argv.includes("--follow")) {
+            await db.Members.deleteMany({ userDid: a.owned.did, circleId: b.id });
+            await db.UserRelationships.deleteMany({ fromDid: a.owned.did, toDid: b.owned.did });
+            await db.Notifications.deleteMany({ userId: { $in: [a.owned.did, b.owned.did] } });
+        }
         if (key) await client.removeObject(process.env.MINIO_BUCKET, key);
     }
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { eventMeetingPath } from "@/lib/event-meeting";
+import { eventMeetingPath, meetingApiPath } from "@/lib/event-meeting";
 import { useMeetingOrigin } from "@/components/modules/events/use-event-join";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Script from "next/script";
@@ -141,7 +141,11 @@ function meetingPin(person) {
 export default function Meeting({ mapboxKey, siteMode = false }) {
     const pathname = usePathname();
     const router = useRouter();
-    const compact = siteMode && pathname !== "/dev/meeting";
+    const origin = useMeetingOrigin();
+    const apiPath = meetingApiPath(origin);
+    const remoteId = pathname.match(/^\/meet\/([a-f0-9]{24}(?:_(?:0|[1-9]\d{0,14}))?)$/)?.[1];
+    const compact = siteMode && (apiPath ? !remoteId : pathname !== "/dev/meeting");
+    const hasMap = !!mapboxKey;
     const [panel, setPanel] = useAtom(contentPreviewAtom);
     const viewer = useAtomValue(userAtom);
     const [alias, setAlias] = useState("");
@@ -152,10 +156,10 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
     const [ready, setReady] = useState(false);
     const [session, setSession] = useState(null);
     const search = useSearchParams();
-    const requested = siteMode && !compact && search.has("event") ? search.get("event") || "invalid" : "";
+    const requested = apiPath ? remoteId ?? "" :
+        siteMode && !compact && search.has("event") ? search.get("event") || "invalid" : "";
     const eventId = session?.eventId ?? requested;
-    const origin = useMeetingOrigin();
-    const meetingHref = eventId ? eventMeetingPath(eventId) || "/dev/meeting?event=invalid" : "/dev/meeting";
+    const meetingHref = eventId ? eventMeetingPath(eventId, origin) || "/dev/meeting?event=invalid" : "/dev/meeting";
     const [snapshot, setSnapshot] = useState(null);
     const status = snapshot?.id === eventId ? snapshot.status : null;
     const event = status?.event;
@@ -166,7 +170,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
     const [focus, setFocus] = useState(null);
     const [profile, setProfile] = useState(null);
     const [discover, setDiscover] = useState(false);
-    const [mapView, setMapView] = useState(true);
+    const [mapView, setMapView] = useState(hasMap);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [copied, setCopied] = useState(false);
@@ -274,16 +278,17 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
             if (eventId)
                 headers["X-Meeting-Event"] = /^[a-f0-9]{24}(?:_\d{1,15})?$/.test(eventId) ? eventId : "invalid";
             if (session?.control) headers.Authorization = "Bearer " + session.control;
-            const response = await fetch("/status", {
+            const response = await fetch(apiPath + "/status", {
                 headers,
                 credentials: eventId ? "same-origin" : "omit",
                 cache: "no-store",
             });
-            setSnapshot({ id: eventId, status: await response.json() });
+            if (!response.ok && response.status !== 404) throw Error("Meeting unavailable");
+            setSnapshot({ id: eventId, status: { ...(await response.json()), denied: response.status === 404 } });
         } catch {
-            setSnapshot(null);
+            setSnapshot({ id: eventId, status: { error: "Mötestjänsten svarar inte. Försöker igen…" } });
         }
-    }, [eventId, session]);
+    }, [apiPath, eventId, session]);
     useEffect(() => {
         if (compact && !room) return;
         refresh();
@@ -332,10 +337,10 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
     const leave = useCallback(async () => {
         const previous = current.current;
         clear();
-        setMapView(true);
+        setMapView(hasMap);
         await previous?.disconnect();
         await refresh();
-    }, [clear, refresh]);
+    }, [clear, hasMap, refresh]);
     const previewRole = useCallback(
         (role) => {
             setDiscover(false);
@@ -361,7 +366,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                     (closed) => {
                         if (current.current !== closed) return;
                         clear();
-                        setMapView(true);
+                        setMapView(hasMap);
                         refresh();
                         setError("Anslutningen till mötet avslutades.");
                     },
@@ -393,7 +398,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                 }
             });
         },
-        [alias, clear, eventId, leave, preview, refresh, run],
+        [alias, clear, eventId, hasMap, leave, preview, refresh, run],
     );
     function change(path, point) {
         setPlacement(null);
@@ -434,7 +439,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
             aria-label="Kartmöte"
         >
             <Script
-                src="/meeting.js"
+                src={apiPath + "/meeting.js"}
                 onReady={() => setReady(true)}
                 onError={() => setError("Kunde inte läsa in mötestjänsten.")}
             />
@@ -460,7 +465,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                         : "")
                 }
             >
-                {!compact && (
+                {!compact && hasMap && (
                     <section aria-label="Kamoonis karta" className="call-map" hidden={!mapView && !!room}>
                         {mapboxKey ? (
                             <MapDisplay
@@ -482,8 +487,9 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                         )}
                     </section>
                 )}
-                <section key="session" className={"call-sidebar" + (!mapView && room && !compact ? " wide" : "")}>
-                    {full && (
+                <section key="session" className={"call-sidebar" + (!mapView && room && !compact ? " wide" : "") +
+                    (!hasMap && !room ? " video-lobby" : "")}>
+                    {full && hasMap && (
                         <div className="view-switch">
                             <button aria-pressed={!compact && mapView} onClick={() => showView(true)}>
                                 <Globe />
@@ -498,7 +504,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                     {!compact && (
                         <div className="call-heading">
                             <div>
-                                <small>{status?.active ? "Möte pågår" : "Lokalt test"}</small>
+                                <small>{status?.active ? "Möte pågår" : apiPath ? "Kamooni-video" : "Lokalt test"}</small>
                                 <h1>{eventId ? (event?.title ?? "Eventmöte") : "Kartmöte"}</h1>
                             </div>
                             <Button
@@ -545,10 +551,12 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                             <Link href={meetingHref}>Tillbaka till samtalet</Link>
                         </div>
                     )}
-                    {!room && blocked ? (
+                    {!room && eventId && !status ? (
+                        <p role="status">Hämtar mötet…</p>
+                    ) : !room && blocked ? (
                         <div className="meeting-notice" role="status">
                             {event?.reason || status?.error || "Eventet är inte tillgängligt."}
-                            {((!event && status?.error) || (event?.guest && !event.guestsAllowed)) && (
+                            {(status?.denied || (event?.guest && !event.guestsAllowed)) && (
                                 <Link
                                     className="mt-2 block"
                                     href={"/login?redirectTo=" + encodeURIComponent(meetingHref)}
@@ -683,7 +691,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                                 {!compact && (me.isCameraEnabled ? "Kamera på" : "Kamera av")}
                                             </Button>
                                         </div>
-                                        {!compact && (
+                                        {!compact && hasMap && (
                                             <>
                                                 <Button
                                                     className="pin-action"

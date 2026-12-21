@@ -11,6 +11,9 @@ services:
         # NGINX and cron reach this service over webnet.
         env_file:
             - .env
+            # Only Next and the private gateway receive this opt-in. Never include the LiveKit key here.
+            - path: /root/circles/meeting-secrets/bridge.env
+              required: false
         environment:
             - PORT=${CIRCLES_PORT}
             - NODE_ENV=${CIRCLES_NODE_ENV}

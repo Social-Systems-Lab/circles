@@ -99,6 +99,21 @@
     width: 100%;
     align-items: center;
 }
+.site-call .call-workspace:has(.video-lobby) {
+    background: linear-gradient(140deg, #eef7f0, #e1efec);
+    padding: 18px;
+    overflow: auto;
+}
+.site-call .call-sidebar.video-lobby {
+    width: min(100%, 500px);
+    margin: auto;
+    height: auto;
+    max-height: none;
+    border-radius: 20px;
+    border: 1px solid #d5e6db;
+    padding: clamp(16px, 4vw, 32px);
+    box-shadow: 0 16px 48px #123b2b14;
+}
 .call-sidebar.wide > * {
     width: min(880px, 100%);
 }

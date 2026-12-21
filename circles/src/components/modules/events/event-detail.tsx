@@ -2,6 +2,7 @@
 
 import React, { useState, useTransition } from "react";
 import { EventDisplay } from "@/models/models";
+import { eventEndDate } from "@/lib/event-dates";
 import { cn, haversineKm, getUserLocation } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -116,6 +117,7 @@ export default function EventDetail({
 
     const start = event.startAt ? new Date(event.startAt as any) : null;
     const end = event.endAt ? new Date(event.endAt as any) : null;
+    const endsAt = eventEndDate(event);
     const isSeriesCancelled = event.stage === "cancelled";
     const isOccurrenceCancelled = event.isOccurrenceCancelled === true;
     const isCancelled = isSeriesCancelled || isOccurrenceCancelled;
@@ -690,7 +692,7 @@ export default function EventDetail({
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                 <div>
                     {/* Happening now / upcoming label */}
-                    {!isCancelled && start && end && now >= start && now <= end && (
+                    {!isCancelled && start && endsAt && now >= start && now <= endsAt && (
                         <div className="mb-1 text-sm font-medium text-green-600">Happening now</div>
                     )}
                     {!isCancelled && start && now < start && (

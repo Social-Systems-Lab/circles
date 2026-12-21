@@ -1,13 +1,95 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { EventDisplay } from "@/models/models";
-import { getEventJoinState } from "./event-join-state";
-import { configuredMeetingOrigin, externalMeetingUrl, eventMeetingPath } from "@/lib/event-meeting";
+import { eventJoinEnd, getEventJoinState } from "./event-join-state";
+import { eventEndsOnOrAfter } from "@/lib/event-dates";
+import { configuredMeetingOrigin, externalMeetingUrl, eventMeetingPath, planningPath, meetingApiPath } from "@/lib/event-meeting";
 import { googleCalendarUrl } from "@/lib/event-calendar";
+import { isMeetingBridge } from "@/lib/meeting-bridge-auth";
 
 const startAt = new Date("2026-03-15T13:00:00Z");
 const endAt = new Date("2026-03-15T14:00:00Z");
 const id = "0123456789abcdef01234567";
+test("staging rooms require the opt-in, a dedicated bridge secret and internal host", () => {
+    const origin = "https://staging.kamooni.org";
+    const env = {
+        NODE_ENV: "production" as const,
+        CIRCLES_URL: origin,
+        KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4),
+        EMAIL_TRANSPORT: "mailpit",
+    };
+    const headers = new Headers({ host: "circles:3000", "x-meeting-bridge": env.KAMOONI_MEETING_BRIDGE });
+    assert.equal(configuredMeetingOrigin(env), origin);
+    assert.equal(isMeetingBridge(headers, env), true);
+    for (const patch of [
+        { CIRCLES_URL: "https://kamooni.org" },
+        { CIRCLES_URL: origin + ".example.invalid" },
+        { EMAIL_TRANSPORT: "postmark" },
+        { KAMOONI_MEETING_BRIDGE: "" },
+        { KAMOONI_MEETINGS_ENABLED: "false" },
+    ]) {
+        assert.equal(configuredMeetingOrigin({ ...env, ...patch }), undefined);
+        assert.equal(isMeetingBridge(headers, { ...env, ...patch }), false);
+    }
+    headers.set("host", "staging.kamooni.org");
+    assert.equal(isMeetingBridge(headers, env), false);
+    headers.set("host", "circles:3000");
+    headers.set("x-meeting-bridge", "a".repeat(64));
+    assert.equal(isMeetingBridge(headers, env), false);
+    const occurrenceId = id + "_" + +startAt;
+    const event = {
+        _id: id,
+        occurrenceId,
+        isVirtual: true,
+        stage: "open",
+        kamooniMeeting: true,
+        startAt,
+        endAt,
+    } as EventDisplay;
+    const path = "/meet/" + occurrenceId;
+    assert.equal(getEventJoinState(event, { local: true, origin, now: startAt })?.href, path);
+    assert.equal(new URL(googleCalendarUrl(event, origin)).searchParams.get("details"), origin + path);
+    assert.equal(externalMeetingUrl(origin + path), "");
+    assert.equal(externalMeetingUrl(origin + "/%6deet/" + id), "");
+    assert.equal(externalMeetingUrl("https://meet.kamooni.org/test"), "");
+});
+test("production meeting links and private bridge require the exact production configuration", () => {
+    const origin = "https://kamooni.org";
+    const env = {
+        NODE_ENV: "production" as const,
+        CIRCLES_URL: origin,
+        EMAIL_TRANSPORT: "postmark",
+        KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_TARGET: "production",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4),
+    };
+    const headers = new Headers({ host: "circles:3000", "x-meeting-bridge": env.KAMOONI_MEETING_BRIDGE });
+    assert.equal(configuredMeetingOrigin(env), origin);
+    assert.equal(isMeetingBridge(headers, env), true);
+    for (const patch of [
+        { CIRCLES_URL: "https://staging.kamooni.org", EMAIL_TRANSPORT: "mailpit" },
+        { CIRCLES_URL: origin + ".example.invalid" },
+        { EMAIL_TRANSPORT: "mailpit" },
+        { KAMOONI_MEETING_TARGET: undefined },
+        { KAMOONI_MEETING_BRIDGE: "invalid" },
+        { KAMOONI_MEETINGS_ENABLED: "false" },
+    ]) {
+        assert.equal(configuredMeetingOrigin({ ...env, ...patch }), undefined);
+        assert.equal(isMeetingBridge(headers, { ...env, ...patch }), false);
+    }
+    headers.set("host", "kamooni.org");
+    assert.equal(isMeetingBridge(headers, env), false);
+    assert.equal(planningPath(origin), "/meet/new");
+    assert.equal(meetingApiPath(origin), "/meet-api");
+    const occurrenceId = id + "_" + +startAt;
+    const event = { _id: id, occurrenceId, isVirtual: true, stage: "open", kamooniMeeting: true, startAt, endAt } as EventDisplay;
+    const path = "/meet/" + occurrenceId;
+    assert.equal(getEventJoinState(event, { local: true, origin, now: startAt })?.href, path);
+    assert.equal(new URL(googleCalendarUrl(event, origin)).searchParams.get("details"), origin + path);
+    assert.equal(externalMeetingUrl(origin + path), "");
+});
+
 function state(patch: Partial<EventDisplay> = {}, delta = 0, local = true) {
     return getEventJoinState(
         { _id: id, isVirtual: true, kamooniMeeting: true, startAt, endAt, stage: "open", ...patch } as EventDisplay,
@@ -62,6 +144,29 @@ test("calendar links require the configured development site and a canonical roo
     assert.equal(hybrid.get("details"), external);
     assert.equal(hybrid.get("text"), "Å & B + C");
     assert.equal(hybrid.get("location"), location.city);
+});
+
+test("all-day rooms include the full last calendar date on both server and client", () => {
+    const first = new Date("2026-03-29T00:00:00.000Z");
+    const last = new Date("2026-03-31T00:00:00.000Z");
+    const open = (event: Partial<EventDisplay>, now: string) => state(event, Date.parse(now) - +startAt)?.isEnabled;
+    const day = { allDay: true, startAt: first, endAt: first };
+    assert.equal(open(day, "2026-03-28T23:44:59.999Z"), false);
+    assert.equal(open(day, "2026-03-28T23:45:00.000Z"), true);
+    assert.equal(open(day, "2026-03-29T16:30:00Z"), true);
+    assert.equal(open(day, "2026-03-29T23:59:59.999Z"), true);
+    assert.equal(open(day, "2026-03-30T00:00:00.000Z"), false);
+    assert.equal(open({ ...day, endAt: undefined }, "2026-03-29T22:00:00Z"), true);
+    assert.equal(open({ ...day, stage: "cancelled" }, "2026-03-29T12:00:00Z"), false);
+    const multi = { ...day, endAt: last, isHybrid: true, isVirtual: false };
+    assert.equal(open(multi, "2026-03-31T18:00:00Z"), true);
+    assert.equal(open(multi, "2026-04-01T00:00:00Z"), false);
+    assert.equal(eventJoinEnd(multi as EventDisplay), Date.parse("2026-03-31T23:59:59.999Z"));
+    const from = new Date("2026-03-31T12:00:00Z");
+    assert.deepEqual(eventEndsOnOrAfter(from), {
+        $or: [{ endAt: { $gte: from } }, { allDay: true, endAt: { $gte: last } }],
+    });
+    assert.equal(+last, Date.parse("2026-03-31"));
 });
 
 test("local room and external join share time boundaries", () => {

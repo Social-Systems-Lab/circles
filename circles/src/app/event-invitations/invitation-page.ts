@@ -113,7 +113,8 @@ export function guestInvitationPage() {
         if (data.meetingUrl) {
           const meeting = document.getElementById('meeting');
           meeting.href = data.meetingUrl;
-          if (meeting.pathname === "/dev/meeting" && meeting.origin === location.origin) meeting.textContent="Open Kamooni video meeting (local computer, account with event access required)";
+          if (meeting.origin === location.origin && meeting.pathname.startsWith("/meet/")) meeting.textContent="Open Kamooni video meeting";
+          if (meeting.pathname === "/dev/meeting" && meeting.origin === location.origin) meeting.textContent="Open Kamooni video meeting (local computer)";
           meeting.hidden = false;
         }
         invitation.hidden = false;
@@ -173,7 +174,7 @@ export async function handleGuestInvitationRequest(request: Request, access = ac
                 description: [details.description, details.meetingUrl].filter(Boolean).join("\n\n"),
                 location: details.location,
                 url:
-                    origin && details.meetingUrl?.startsWith(origin + "/dev/meeting?event=")
+                    origin && (details.meetingUrl?.startsWith(origin + "/dev/meeting?event=") || details.meetingUrl?.startsWith(origin + "/meet/"))
                         ? details.meetingUrl
                         : undefined,
                 uid: `guest-event-${calendarId}@${process.env.CIRCLES_URL ? new URL(process.env.CIRCLES_URL).hostname : "kamooni"}`,

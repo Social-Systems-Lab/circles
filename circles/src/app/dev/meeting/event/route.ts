@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isMeetingBridge } from "@/lib/meeting-bridge-auth";
 import { ObjectId } from "mongodb";
 import { POST as checkModuleAccess } from "@/app/api/access/route";
 import { getEventAction } from "@/app/circles/[handle]/events/actions";
@@ -11,17 +12,11 @@ import { readAuthToken } from "@/lib/auth/cookie";
 // Resolve the primary host from storage. Neither the caller nor a copied URL
 // selects the circle used by the normal event detail permission checks.
 export async function POST(request: NextRequest) {
-    const key = process.env.KAMOONI_MEETING_BRIDGE;
     const origin = process.env.CIRCLES_URL;
     const id = request.headers.get("x-meeting-event") ?? "";
     const denied = () => new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
     if (
-        process.env.NODE_ENV !== "development" ||
-        process.env.KAMOONI_MAP_MEETING !== "site" ||
-        !key ||
-        request.headers.get("x-meeting-bridge") !== key ||
-        !["http://localhost:3213", "http://localhost:3214"].includes(origin ?? "") ||
-        "http://" + request.headers.get("host") !== origin ||
+        !isMeetingBridge(request.headers, process.env) ||
         !/^[a-f0-9]{24}(?:_\d{1,15})?$/.test(id)
     )
         return denied();

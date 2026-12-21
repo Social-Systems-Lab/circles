@@ -1,0 +1,33 @@
+# Independent, single-instance gateway. No host ports, staging network, database or mail configuration.
+name: kamooni-meetings
+services:
+    meeting-gateway:
+        build:
+            context: ./scripts/livekit-local
+        image: kamooni-production-meetings:${GIT_SHA:?approved release SHA required}
+        env_file:
+            - /root/circles/meeting-secrets/bridge.env
+        extra_hosts:
+            - "meeting-rtc=${KAMOONI_RTC_PRIVATE_IP:?dedicated private LiveKit address required}"
+        volumes:
+            - type: bind
+              source: /root/circles/meeting-secrets/meeting.keys
+              target: /run/secrets/meeting.keys
+              read_only: true
+              bind:
+                  create_host_path: false
+        networks: [webnet]
+        init: true
+        read_only: true
+        cap_drop: [ALL]
+        security_opt: ["no-new-privileges:true"]
+        restart: unless-stopped
+        healthcheck:
+            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+            interval: 15s
+            timeout: 5s
+            retries: 5
+networks:
+    webnet:
+        external: true
+        name: circles_webnet

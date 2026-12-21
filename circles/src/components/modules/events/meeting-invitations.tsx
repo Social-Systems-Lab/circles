@@ -4,8 +4,8 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { Eye, Video } from "lucide-react";
-import { useLocalMeetings } from "./use-event-join";
-import { eventMeetingPath } from "@/lib/event-meeting";
+import { useMeetingOrigin } from "./use-event-join";
+import { eventMeetingPath, meetingApiPath } from "@/lib/event-meeting";
 import { contentPreviewAtom } from "@/lib/data/atoms";
 
 type Invite = { handle: string; eventId: string; title: string; cover?: string; enabled: boolean };
@@ -24,6 +24,7 @@ export function useMeetingInvitations() {
 }
 
 export function MeetingInvitationFeed() {
+    const api = meetingApiPath(useMeetingOrigin());
     const set = useSetAtom(invitations);
     const path = usePathname();
     const enabled = path === "/explore" || path.startsWith("/circles/") || path === "/";
@@ -34,7 +35,7 @@ export function MeetingInvitationFeed() {
         let timer: ReturnType<typeof setTimeout>;
         async function poll() {
             try {
-                const response = await fetch("/meeting-invitations", {
+                const response = await fetch(api + "/meeting-invitations", {
                     credentials: "omit",
                     cache: "no-store",
                     signal,
@@ -52,22 +53,22 @@ export function MeetingInvitationFeed() {
             clearTimeout(timer);
             set([]);
         };
-    }, [enabled, set]);
+    }, [api, enabled, set]);
     return null;
 }
 
 export function ProfileMeetingInvite({ handle }: { handle?: string }) {
-    const local = useLocalMeetings();
+    const origin = useMeetingOrigin();
     const invite = useMeetingInvitations().find((item) => item.handle === handle);
     const setAction = useSetAtom(pendingMeetingAction);
     const close = useSetAtom(contentPreviewAtom);
     const router = useRouter();
-    if (!local || !invite) return null;
+    if (!origin || !invite) return null;
     const enter = (role: "watch" | "join") => {
         // A pasted URL cannot request automatic participation. Only a recent in-app click can do that.
         setAction({ eventId: invite.eventId, role, expires: Date.now() + 30000 });
         close(undefined);
-        router.push(invite.eventId ? eventMeetingPath(invite.eventId) : "/dev/meeting");
+        router.push(invite.eventId ? eventMeetingPath(invite.eventId, origin) : "/dev/meeting");
     };
     return (
         <section

@@ -15,6 +15,8 @@ import { hiddenPublicModuleHandles, modules } from "@/lib/data/constants";
 import { useAtom } from "jotai";
 import { userAtom } from "@/lib/data/atoms";
 import { getUserPrivateAction } from "@/components/modules/home/actions";
+import { useMeetingOrigin } from "@/components/modules/events/use-event-join";
+import { planningPath } from "@/lib/event-meeting";
 
 interface PagesSettingsFormProps {
     circle: Pick<Circle, "_id" | "enabledModules" | "circleType">;
@@ -24,6 +26,7 @@ interface PagesSettingsFormProps {
 export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFormProps): React.ReactElement {
     const { toast } = useToast();
     const router = useRouter();
+    const origin = useMeetingOrigin();
     const [user, setUser] = useAtom(userAtom);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -67,7 +70,7 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
                 let userData = await getUserPrivateAction();
                 setUser(userData);
                 if (planEvent && data.enabledModules.includes("events")) {
-                    router.replace("/dev/meeting/events");
+                    router.replace(planningPath(origin));
                 } else {
                     router.refresh();
                 }

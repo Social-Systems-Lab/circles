@@ -19,7 +19,27 @@ type MeetingEvent = Partial<
 >;
 
 // No request headers, cookies, invitation fragments or LiveKit credentials in a shareable URL.
+export const stagingMeetingOrigin = "https://staging.kamooni.org";
+export const productionMeetingOrigin = "https://kamooni.org";
+
+export function isDeployedMeetingOrigin(origin?: string): origin is typeof stagingMeetingOrigin | typeof productionMeetingOrigin {
+    return origin === stagingMeetingOrigin || origin === productionMeetingOrigin;
+}
+
 export function configuredMeetingOrigin(env: Environment): string | undefined {
+    if (env.NODE_ENV === "production") {
+        if (env.KAMOONI_MEETINGS_ENABLED !== "true" || !/^[a-f0-9]{64}$/.test(env.KAMOONI_MEETING_BRIDGE ?? ""))
+            return;
+        if (env.CIRCLES_URL === stagingMeetingOrigin && env.EMAIL_TRANSPORT === "mailpit" && !env.KAMOONI_MEETING_TARGET)
+            return stagingMeetingOrigin;
+        if (
+            env.CIRCLES_URL === productionMeetingOrigin &&
+            env.EMAIL_TRANSPORT === "postmark" &&
+            env.KAMOONI_MEETING_TARGET === "production"
+        )
+            return productionMeetingOrigin;
+        return;
+    }
     if (env.NODE_ENV !== "development" || env.KAMOONI_MAP_MEETING !== "site") return;
     const origin = env.CIRCLES_URL;
     if (origin === "http://localhost:3213" || origin === "http://localhost:3214") return origin;
@@ -31,9 +51,18 @@ export function getMeetingEventId(event: MeetingEvent) {
     return id;
 }
 
-export function eventMeetingPath(id: string) {
+export function eventMeetingPath(id: string, origin?: string) {
     if (!/^[a-f0-9]{24}(?:_(?:0|[1-9]\d{0,14}))?$/.test(id)) return "";
+    if (isDeployedMeetingOrigin(origin)) return "/meet/" + id;
     return "/dev/meeting?event=" + id;
+}
+
+export function planningPath(origin?: string) {
+    return isDeployedMeetingOrigin(origin) ? "/meet/new" : "/dev/meeting/events";
+}
+
+export function meetingApiPath(origin?: string) {
+    return isDeployedMeetingOrigin(origin) ? "/meet-api" : "";
 }
 
 export function eventMeetingUrl(event: MeetingEvent, origin?: string) {
@@ -46,7 +75,7 @@ export function eventMeetingUrl(event: MeetingEvent, origin?: string) {
         event.occurrenceStatus === "cancelled"
     )
         return "";
-    const path = eventMeetingPath(getMeetingEventId(event));
+    const path = eventMeetingPath(getMeetingEventId(event), origin);
     return path ? origin + path : "";
 }
 
@@ -66,7 +95,8 @@ export function externalMeetingUrl(value: unknown, httpsOnly = true) {
             /^127\./.test(host) ||
             host === "[::1]" ||
             /^\/dev\/meeting(?:\/|$)/i.test(path) ||
-            (internal && /^\/(?:circles|chat|private-media|storage|event-invitations)(?:\/|$)/i.test(path))
+            host === "meet.kamooni.org" ||
+            (internal && /^\/(?:meet|meet-api|circles|chat|private-media|storage|event-invitations)(?:\/|$)/i.test(path))
         )
             return "";
         return url.href;
