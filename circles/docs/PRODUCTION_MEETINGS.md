@@ -38,7 +38,7 @@ steps below supplement that procedure. Never start the app directly with Compose
    `meeting-rtc` on TCP 7880 (see the private address mapping in the gateway Compose file).
    Confirm the LiveKit key, public media paths and TURN TLS certificate are current.
    The gateway joins the existing `circles_webnet` bridge with no published ports.
-2. On the app host provision `/root/circles/meeting-secrets` as root, mode 0700,
+2. On the app host provision `/etc/kamooni/meeting-secrets` as root, mode 0700,
    outside the checkout. Use a protected channel. Do not print keys, expanded Compose
    configuration or container environments. Preserve recovery copies separately.
    - `rtc.env` is root-owned, mode 0600. Set only `KAMOONI_RTC_PRIVATE_IP` to the verified
@@ -59,7 +59,7 @@ steps below supplement that procedure. Never start the app directly with Compose
 ```bash
 export GIT_SHA="${APPROVED_FULL_SHA:?approved main SHA required}"
 [[ "$GIT_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GIT_SHA" && -z "$(git status --porcelain)" ]] || exit 1
-gateway=(docker compose --env-file /root/circles/meeting-secrets/rtc.env -f docker-compose.production-meetings.yml)
+gateway=(docker compose --env-file /etc/kamooni/meeting-secrets/rtc.env -f docker-compose.production-meetings.yml)
 "${gateway[@]}" build meeting-gateway
 "${gateway[@]}" up -d --no-build --pull never meeting-gateway
 ```

@@ -6,12 +6,12 @@ services:
             context: ./scripts/livekit-local
         image: kamooni-production-meetings:${GIT_SHA:?approved release SHA required}
         env_file:
-            - /root/circles/meeting-secrets/bridge.env
+            - /etc/kamooni/meeting-secrets/bridge.env
         extra_hosts:
             - "meeting-rtc=${KAMOONI_RTC_PRIVATE_IP:?dedicated private LiveKit address required}"
         volumes:
             - type: bind
-              source: /root/circles/meeting-secrets/meeting.keys
+              source: /etc/kamooni/meeting-secrets/meeting.keys
               target: /run/secrets/meeting.keys
               read_only: true
               bind:

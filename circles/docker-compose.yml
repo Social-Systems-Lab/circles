@@ -12,7 +12,7 @@ services:
         env_file:
             - .env
             # Only Next and the private gateway receive this opt-in. Never include the LiveKit key here.
-            - path: /root/circles/meeting-secrets/bridge.env
+            - path: /etc/kamooni/meeting-secrets/bridge.env
               required: false
         environment:
             - PORT=${CIRCLES_PORT}
