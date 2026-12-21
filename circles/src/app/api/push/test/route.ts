@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
-import { isWebPushDispatchEnabled } from "@/lib/push/config";
+import { isAnyPushDispatchEnabled, isFcmPushDispatchEnabled, isWebPushDispatchEnabled } from "@/lib/push/config";
 import { assertSameOriginMutation } from "@/lib/push/csrf";
+import { sendFcmNotification } from "@/lib/push/fcm-adapter";
 import { pushTestRateLimiter } from "@/lib/push/rate-limit";
 import { getActivePushSubscriptionDocsForUser, revokePushSubscriptionById } from "@/lib/push/subscriptions";
 import { sendWebPushNotification } from "@/lib/push/web-push-adapter";
 
 export async function POST(req: NextRequest) {
-    if (!isWebPushDispatchEnabled()) {
-        return NextResponse.json({ error: "Web Push dispatch is disabled" }, { status: 404 });
+    if (!isAnyPushDispatchEnabled()) {
+        return NextResponse.json({ error: "Push dispatch is disabled" }, { status: 404 });
     }
 
     const csrf = assertSameOriginMutation(req);
@@ -31,21 +32,39 @@ export async function POST(req: NextRequest) {
 
     try {
         const subscriptions = await getActivePushSubscriptionDocsForUser(userDid);
+        const testPayload = {
+            title: "Kamooni",
+            body: "Push notifications are working on this device.",
+            url: "/",
+            tag: "kamooni-push-test",
+        };
         let accepted = 0;
         let revoked = 0;
         let failed = 0;
 
         for (const sub of subscriptions) {
-            const outcome = await sendWebPushNotification(
-                { endpoint: sub.endpoint, keys: sub.keys },
-                {
-                    title: "Kamooni",
-                    body: "Push notifications are working on this device.",
-                    url: "/",
-                    tag: "kamooni-push-test",
-                },
-                { ttlSeconds: 300 },
-            );
+            let outcome;
+            if (sub.transport === "fcm_android") {
+                if (!isFcmPushDispatchEnabled()) {
+                    continue;
+                }
+                const fcmToken =
+                    sub.fcmToken ||
+                    (sub.endpoint.startsWith("fcm://android/") ? sub.endpoint.slice("fcm://android/".length) : "");
+                outcome = await sendFcmNotification(fcmToken, testPayload, {
+                    category: "account",
+                    ttlSeconds: 300,
+                });
+            } else {
+                if (!isWebPushDispatchEnabled()) {
+                    continue;
+                }
+                outcome = await sendWebPushNotification(
+                    { endpoint: sub.endpoint, keys: sub.keys },
+                    testPayload,
+                    { ttlSeconds: 300 },
+                );
+            }
 
             if (outcome.outcome === "accepted") {
                 accepted += 1;

@@ -1,5 +1,5 @@
-import type { PushSubscriptionDoc, PushSubscriptionKeys, PushSubscriptionSummary } from "./types";
-import { hashPushEndpoint } from "./validation";
+import type { PushSubscriptionDoc, PushSubscriptionKeys, PushSubscriptionSummary, PushTransport } from "./types";
+import { buildNativeFcmEndpoint, hashPushEndpoint } from "./validation";
 
 export type PushSubscriptionStore = {
     ensureIndexes?: () => Promise<void>;
@@ -9,6 +9,8 @@ export type PushSubscriptionStore = {
         id: PushSubscriptionDoc["_id"],
         fields: {
             userDid?: string;
+            transport?: PushTransport;
+            fcmToken?: string;
             endpoint?: string;
             keys?: PushSubscriptionKeys;
             userAgentSummary?: string;
@@ -55,6 +57,8 @@ async function createMongoPushSubscriptionStore(): Promise<PushSubscriptionStore
             const unsetFields: Record<string, ""> = {};
 
             if (fields.userDid !== undefined) setFields.userDid = fields.userDid;
+            if (fields.transport !== undefined) setFields.transport = fields.transport;
+            if (fields.fcmToken !== undefined) setFields.fcmToken = fields.fcmToken;
             if (fields.endpoint !== undefined) setFields.endpoint = fields.endpoint;
             if (fields.keys !== undefined) setFields.keys = fields.keys;
             if (fields.userAgentSummary !== undefined) setFields.userAgentSummary = fields.userAgentSummary;
@@ -144,6 +148,8 @@ async function resolveStore(store?: PushSubscriptionStore): Promise<PushSubscrip
 export async function upsertPushSubscription(
     input: {
         userDid: string;
+        transport?: PushTransport;
+        fcmToken?: string;
         endpoint: string;
         keys: PushSubscriptionKeys;
         userAgentSummary?: string;
@@ -154,6 +160,7 @@ export async function upsertPushSubscription(
     const store = await resolveStore(storeOverride);
     await store.ensureIndexes?.();
 
+    const transport: PushTransport = input.transport ?? "web_push";
     const endpointHash = hashPushEndpoint(input.endpoint);
     const existing = await store.findByEndpointHash(endpointHash);
 
@@ -171,6 +178,8 @@ export async function upsertPushSubscription(
 
         await store.updateById(existing._id, {
             userDid: input.userDid,
+            transport,
+            ...(input.fcmToken !== undefined ? { fcmToken: input.fcmToken } : {}),
             endpoint: input.endpoint,
             keys: input.keys,
             userAgentSummary: input.userAgentSummary,
@@ -187,6 +196,8 @@ export async function upsertPushSubscription(
 
     const subscriptionId = await store.insert({
         userDid: input.userDid,
+        transport,
+        ...(input.fcmToken !== undefined ? { fcmToken: input.fcmToken } : {}),
         endpoint: input.endpoint,
         endpointHash,
         keys: input.keys,
@@ -200,6 +211,49 @@ export async function upsertPushSubscription(
         reboundFromOtherUser: false,
         cancelledPendingJobs: 0,
     };
+}
+
+export async function upsertNativePushSubscription(
+    input: {
+        userDid: string;
+        token: string;
+        userAgentSummary?: string;
+    },
+    storeOverride?: PushSubscriptionStore,
+    now: Date = new Date(),
+): Promise<{ subscriptionId: string; reboundFromOtherUser: boolean; cancelledPendingJobs: number }> {
+    return upsertPushSubscription(
+        {
+            userDid: input.userDid,
+            transport: "fcm_android",
+            fcmToken: input.token,
+            endpoint: buildNativeFcmEndpoint(input.token),
+            keys: { p256dh: "", auth: "" },
+            userAgentSummary: input.userAgentSummary || "Kamooni Android App (FCM)",
+        },
+        storeOverride,
+        now,
+    );
+}
+
+export async function revokeNativePushSubscriptionForUser(
+    input: {
+        userDid: string;
+        token: string;
+        reason?: string;
+    },
+    storeOverride?: PushSubscriptionStore,
+    now: Date = new Date(),
+): Promise<{ revoked: boolean; subscriptionId?: string; cancelledPendingJobs: number }> {
+    return revokePushSubscriptionForUser(
+        {
+            userDid: input.userDid,
+            endpoint: buildNativeFcmEndpoint(input.token),
+            reason: input.reason || "user_revoked",
+        },
+        storeOverride,
+        now,
+    );
 }
 
 export async function revokePushSubscriptionForUser(
@@ -264,6 +318,7 @@ export async function listActivePushSubscriptionsForUser(
     const docs = await getActivePushSubscriptionDocsForUser(userDid, storeOverride);
     return docs.map((doc) => ({
         id: String(doc._id),
+        transport: doc.transport ?? "web_push",
         createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : new Date(doc.createdAt).toISOString(),
         lastSeenAt:
             doc.lastSeenAt instanceof Date ? doc.lastSeenAt.toISOString() : new Date(doc.lastSeenAt).toISOString(),

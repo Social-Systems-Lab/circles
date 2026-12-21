@@ -111,6 +111,8 @@ describe("Web Push feature flags and config", () => {
             enabled: false,
             dispatchEnabled: false,
             vapidPublicKey: null,
+            nativeFcmEnabled: false,
+            nativeFcmDispatchEnabled: false,
         });
     });
 
@@ -124,6 +126,8 @@ describe("Web Push feature flags and config", () => {
             enabled: true,
             dispatchEnabled: true,
             vapidPublicKey: "BPublicKeyExample",
+            nativeFcmEnabled: false,
+            nativeFcmDispatchEnabled: false,
         });
         assert.equal("privateKey" in publicConfig, false);
     });

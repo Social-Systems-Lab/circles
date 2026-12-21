@@ -588,3 +588,92 @@ div.ReactTags__suggestions ul li.ReactTags__activeSuggestion {
 .no-scrollbar::-webkit-scrollbar {
     display: none;
 }
+
+/* Android app-only dark mode (never affects regular desktop or mobile browsers) */
+html.kamooni-native-app.kamooni-native-dark {
+    color-scheme: dark;
+    --foreground-rgb: 237, 242, 239;
+    --link-rgb: 110, 211, 148;
+    --link-hover-rgb: 148, 230, 177;
+
+    --background: 150 14% 8%;
+    --foreground: 150 10% 94%;
+    --card: 150 12% 12%;
+    --card-foreground: 150 10% 94%;
+    --popover: 150 12% 13%;
+    --popover-foreground: 150 10% 94%;
+    --primary: 145 42% 45%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 150 10% 18%;
+    --secondary-foreground: 150 10% 92%;
+    --muted: 150 10% 17%;
+    --muted-foreground: 150 8% 66%;
+    --accent: 150 12% 20%;
+    --accent-foreground: 150 10% 94%;
+    --border: 150 10% 22%;
+    --input: 150 10% 22%;
+    --ring: 145 42% 45%;
+}
+
+html.kamooni-native-app.kamooni-native-dark body {
+    background-color: #111714;
+    color: #edf2ef;
+}
+
+html.kamooni-native-app.kamooni-native-dark .bg-\[\#fbfbfb\] {
+    background-color: #111714;
+}
+
+html.kamooni-native-app.kamooni-native-dark .bg-white {
+    background-color: #1a221e;
+}
+
+html.kamooni-native-app.kamooni-native-dark .bg-\[\#f8f8f8\],
+html.kamooni-native-app.kamooni-native-dark .bg-\[\#f1f1f1\],
+html.kamooni-native-app.kamooni-native-dark .bg-gray-50,
+html.kamooni-native-app.kamooni-native-dark .bg-slate-50 {
+    background-color: #202a25;
+}
+
+html.kamooni-native-app.kamooni-native-dark .bg-gray-100,
+html.kamooni-native-app.kamooni-native-dark .bg-slate-100 {
+    background-color: #26322c;
+}
+
+html.kamooni-native-app.kamooni-native-dark .text-black,
+html.kamooni-native-app.kamooni-native-dark .text-gray-900,
+html.kamooni-native-app.kamooni-native-dark .text-slate-900 {
+    color: #edf2ef;
+}
+
+html.kamooni-native-app.kamooni-native-dark .text-gray-800,
+html.kamooni-native-app.kamooni-native-dark .text-gray-700,
+html.kamooni-native-app.kamooni-native-dark .text-slate-800,
+html.kamooni-native-app.kamooni-native-dark .text-slate-700 {
+    color: #d6dfd9;
+}
+
+html.kamooni-native-app.kamooni-native-dark .text-gray-600 {
+    color: #a9b8af;
+}
+
+html.kamooni-native-app.kamooni-native-dark .border-gray-200,
+html.kamooni-native-app.kamooni-native-dark .border-gray-300,
+html.kamooni-native-app.kamooni-native-dark .border-slate-200,
+html.kamooni-native-app.kamooni-native-dark .border-b-slate-200,
+html.kamooni-native-app.kamooni-native-dark .border-t-slate-200 {
+    border-color: #2c3832;
+}
+
+html.kamooni-native-app.kamooni-native-dark input,
+html.kamooni-native-app.kamooni-native-dark textarea,
+html.kamooni-native-app.kamooni-native-dark select {
+    background-color: #1a221e;
+    color: #edf2ef;
+    border-color: #2c3832;
+}
+
+html.kamooni-native-app.kamooni-native-dark input::placeholder,
+html.kamooni-native-app.kamooni-native-dark textarea::placeholder {
+    color: #8b9b92;
+}

@@ -41,11 +41,20 @@ const profileFallback = (user: PostLoginUser): string =>
         ? `/circles/${encodeURIComponent(user.handle.trim())}`
         : "/explore";
 
-export function resolvePostLoginRedirect(user: PostLoginUser, requestedRedirect?: unknown): string {
+export type ResolvePostLoginRedirectOptions = {
+    defaultDestination?: string;
+};
+
+export function resolvePostLoginRedirect(
+    user: PostLoginUser,
+    requestedRedirect?: unknown,
+    options?: ResolvePostLoginRedirectOptions,
+): string {
     const explicitRedirect = validateInternalLoginRedirect(requestedRedirect);
     if (explicitRedirect) return explicitRedirect;
 
-    const fallback = profileFallback(user);
+    const validatedDefault = validateInternalLoginRedirect(options?.defaultDestination);
+    const fallback = validatedDefault ?? profileFallback(user);
     if (user?.metadata?.onboardingFlow !== "pending-registration-v1") return fallback;
 
     const state = user.onboardingState;

@@ -1,0 +1,29 @@
+{
+    "name": "kamooni-mobile",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Capacitor 8 Android shell wrapping the live Kamooni web application",
+    "scripts": {
+        "sync:android": "cap sync android",
+        "assets:generate": "capacitor-assets generate --android --iconBackgroundColor #346f4c --splashBackgroundColor #346f4c --splashBackgroundColorDark #1f442e",
+        "check:config": "tsc --noEmit"
+    },
+    "dependencies": {
+        "@capacitor/android": "^8.7.1",
+        "@capacitor/app": "^8.1.2",
+        "@capacitor/camera": "^8.2.8",
+        "@capacitor/core": "^8.7.1",
+        "@capacitor/geolocation": "^8.2.6",
+        "@capacitor/haptics": "^8.0.2",
+        "@capacitor/keyboard": "^8.0.6",
+        "@capacitor/push-notifications": "^8.1.3",
+        "@capacitor/splash-screen": "^8.0.2",
+        "@capacitor/status-bar": "^8.0.4"
+    },
+    "devDependencies": {
+        "@capacitor/assets": "^4.0.0",
+        "@capacitor/cli": "^8.7.1",
+        "@types/node": "^22.14.0",
+        "typescript": "^5.8.0"
+    }
+}

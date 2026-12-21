@@ -8,6 +8,8 @@ import { motion } from "framer-motion";
 import { userAtom, sidePanelModeAtom, drawerContentAtom } from "@/lib/data/atoms";
 import { useAtom } from "jotai";
 import { useIsMobile } from "@/components/utils/use-is-mobile";
+import { isNativeCapacitorApp } from "@/lib/pwa/install-state";
+import { ANDROID_APP_DEFAULT_FEED_PATH } from "@/lib/mobile/android-app-routing";
 import { IoChatbubbleOutline, IoPulseOutline } from "react-icons/io5";
 import { LiaGlobeAfricaSolid } from "react-icons/lia";
 import { LOG_LEVEL_TRACE, logLevel } from "@/lib/data/constants";
@@ -108,6 +110,11 @@ export default function GlobalNavItems() {
                 </Link>
                 <div
                     onClick={() => {
+                        if (isNativeCapacitorApp(typeof window !== "undefined" ? window : null)) {
+                            setSidePanelMode("none");
+                            router.push(ANDROID_APP_DEFAULT_FEED_PATH);
+                            return;
+                        }
                         if (isMobile) {
                             if (pathname !== "/explore") {
                                 router.push("/explore");
@@ -121,6 +128,7 @@ export default function GlobalNavItems() {
                 >
                     <motion.div
                         className={`flex flex-shrink-0 cursor-pointer flex-col items-center justify-center rounded-lg md:w-[64px] md:pb-2 md:pt-2 md:hover:bg-[#f8f8f8] ${
+                            pathname === ANDROID_APP_DEFAULT_FEED_PATH ||
                             (pathname === "/explore" && panelMode === "activity") ||
                             (isMobile && drawerContent === "noticeboard" && pathname === "/explore")
                                 ? activeNavClassName

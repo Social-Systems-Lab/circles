@@ -108,3 +108,41 @@ test("external, protocol-relative, malformed and auth-route redirects are reject
         "/circles/legacy-member",
     );
 });
+
+test("defaultDestination sends completed and legacy users to the configured route while preserving onboarding", () => {
+    assert.equal(
+        resolvePostLoginRedirect({ handle: "legacy-member", metadata: {} }, undefined, {
+            defaultDestination: "/foryou",
+        }),
+        "/foryou",
+    );
+    assert.equal(
+        resolvePostLoginRedirect(
+            pendingUser({
+                ...unfinishedState,
+                completionAcknowledgedAt: new Date("2026-11-15T08:30:00Z"),
+            }),
+            undefined,
+            { defaultDestination: "/foryou" },
+        ),
+        "/foryou",
+    );
+    assert.equal(
+        resolvePostLoginRedirect(pendingUser(unfinishedState), undefined, {
+            defaultDestination: "/foryou",
+        }),
+        "/onboarding",
+    );
+    assert.equal(
+        resolvePostLoginRedirect({ handle: "legacy-member", metadata: {} }, undefined, {
+            defaultDestination: "https://evil.example",
+        }),
+        "/circles/legacy-member",
+    );
+    assert.equal(
+        resolvePostLoginRedirect({ handle: "legacy-member", metadata: {} }, undefined, {
+            defaultDestination: "/login",
+        }),
+        "/circles/legacy-member",
+    );
+});

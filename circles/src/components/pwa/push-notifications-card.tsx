@@ -7,7 +7,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { isAndroidDevice, isIosOrIpadOs, isStandaloneDisplayMode } from "@/lib/pwa/install-state";
+import { isAndroidDevice, isIosOrIpadOs, isNativeCapacitorApp, isStandaloneDisplayMode } from "@/lib/pwa/install-state";
+import {
+    disableNativePushOnThisDevice,
+    getNativePushPermissionState,
+    NATIVE_PUSH_STATE_CHANGE_EVENT,
+    readCachedNativeFcmToken,
+    requestNativePushOptIn,
+    type NativePushPermissionState,
+} from "@/lib/mobile/native-push";
 import {
     detectClientPushCapability,
     fetchMyPushSubscriptions,
@@ -67,6 +75,8 @@ export function PushNotificationsCard() {
     );
     const [isLoaded, setIsLoaded] = useState(false);
     const [isAndroidInstalled, setIsAndroidInstalled] = useState(false);
+    const [isNativeApp, setIsNativeApp] = useState(false);
+    const [nativePermission, setNativePermission] = useState<NativePushPermissionState>("unsupported");
     const [isDeviceBusy, setIsDeviceBusy] = useState(false);
     const [isSendingTest, setIsSendingTest] = useState(false);
     const [isPending, startTransition] = useTransition();
@@ -77,9 +87,40 @@ export function PushNotificationsCard() {
             return;
         }
 
+        const nativeApp = isNativeCapacitorApp(window);
+        setIsNativeApp(nativeApp);
+
         const standalone = isStandaloneDisplayMode(window);
         const notificationPermission = "Notification" in window ? window.Notification.permission : "unsupported";
         setIsAndroidInstalled(isAndroidDevice(window.navigator) && standalone);
+
+        const pushConfig = await fetchPushConfig();
+        setConfig(pushConfig);
+
+        if (nativeApp) {
+            const permissionState = await getNativePushPermissionState();
+            setNativePermission(permissionState);
+
+            if (!pushConfig.nativeFcmEnabled) {
+                setIsLoaded(true);
+                return;
+            }
+
+            const [subListResult, prefsResult] = await Promise.all([
+                fetchMyPushSubscriptions().catch(() => ({ enabled: true, subscriptions: [] })),
+                fetch("/api/notification-preferences", { cache: "no-store", credentials: "same-origin" })
+                    .then((res) => (res.ok ? res.json() : null))
+                    .catch(() => null),
+            ]);
+
+            setIsSubscribedThisDevice(permissionState === "granted" && Boolean(readCachedNativeFcmToken()));
+            setActiveDeviceCount(subListResult.subscriptions.length);
+            if (prefsResult?.push) {
+                setPreferences(prefsResult.push as PushNotificationPreferences);
+            }
+            setIsLoaded(true);
+            return;
+        }
 
         const nextCapability = detectClientPushCapability({
             isSecureContext: window.isSecureContext,
@@ -92,8 +133,6 @@ export function PushNotificationsCard() {
         });
         setCapability(nextCapability);
 
-        const pushConfig = await fetchPushConfig();
-        setConfig(pushConfig);
         if (!pushConfig.enabled) {
             setIsLoaded(true);
             return;
@@ -141,18 +180,46 @@ export function PushNotificationsCard() {
 
         document.addEventListener("visibilitychange", handleResume);
         window.addEventListener("focus", handleFocus);
+        window.addEventListener(NATIVE_PUSH_STATE_CHANGE_EVENT, handleFocus);
 
         return () => {
             document.removeEventListener("visibilitychange", handleResume);
             window.removeEventListener("focus", handleFocus);
+            window.removeEventListener(NATIVE_PUSH_STATE_CHANGE_EVENT, handleFocus);
         };
     }, [refreshState]);
 
-    if (!isLoaded || !config?.enabled) {
+    if (!isLoaded || !config || (isNativeApp ? !config.nativeFcmEnabled : !config.enabled)) {
         return null;
     }
 
     const handleEnableDevice = async () => {
+        if (isNativeApp) {
+            setIsDeviceBusy(true);
+            try {
+                const result = await requestNativePushOptIn();
+                if (!result.ok) {
+                    if (result.reason === "denied") {
+                        setNativePermission("denied");
+                    }
+                    toast({ title: result.message, variant: "destructive" });
+                    return;
+                }
+                setNativePermission("granted");
+                setIsSubscribedThisDevice(true);
+                const list = await fetchMyPushSubscriptions().catch(() => null);
+                if (list) {
+                    setActiveDeviceCount(list.subscriptions.length);
+                } else {
+                    setActiveDeviceCount((count) => Math.max(1, count));
+                }
+                toast({ title: "Android notifications enabled on this device." });
+            } finally {
+                setIsDeviceBusy(false);
+            }
+            return;
+        }
+
         if (!config.vapidPublicKey) {
             toast({ title: "Push notifications are not configured.", variant: "destructive" });
             return;
@@ -188,7 +255,11 @@ export function PushNotificationsCard() {
     const handleDisableDevice = async () => {
         setIsDeviceBusy(true);
         try {
-            await unsubscribeCurrentBrowserFromPush();
+            if (isNativeApp) {
+                await disableNativePushOnThisDevice();
+            } else {
+                await unsubscribeCurrentBrowserFromPush();
+            }
             setIsSubscribedThisDevice(false);
             const list = await fetchMyPushSubscriptions().catch(() => null);
             if (list) {
@@ -294,7 +365,7 @@ export function PushNotificationsCard() {
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-                {capability === "ios_requires_install" ? (
+                {!isNativeApp && capability === "ios_requires_install" ? (
                     <div className="flex items-start gap-3 rounded-lg border p-4">
                         <Share className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
                         <div className="space-y-1">
@@ -306,7 +377,7 @@ export function PushNotificationsCard() {
                             </p>
                         </div>
                     </div>
-                ) : capability === "unsupported" ? (
+                ) : !isNativeApp && capability === "unsupported" ? (
                     <div className="flex items-start gap-3 rounded-lg border p-4">
                         <Smartphone className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
                         <div className="space-y-1">
@@ -316,7 +387,7 @@ export function PushNotificationsCard() {
                             </p>
                         </div>
                     </div>
-                ) : capability === "denied" ? (
+                ) : !isNativeApp && capability === "denied" ? (
                     <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="flex items-start gap-3">
                             <BellOff className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
@@ -345,6 +416,30 @@ export function PushNotificationsCard() {
                             Check again
                         </Button>
                     </div>
+                ) : isNativeApp && nativePermission === "denied" ? (
+                    <div className="flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50/60 p-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex items-start gap-3">
+                            <BellOff className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                            <div className="space-y-1">
+                                <Label>Notifications are blocked in Android settings</Label>
+                                <p className="text-sm text-muted-foreground">
+                                    Open Android Settings → Apps → Kamooni → Notifications to allow alerts, then tap
+                                    Check again.
+                                </p>
+                            </div>
+                        </div>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="shrink-0"
+                            onClick={() => void refreshState()}
+                            disabled={isDeviceBusy}
+                        >
+                            <RefreshCw className="mr-1.5 h-4 w-4" />
+                            Check again
+                        </Button>
+                    </div>
                 ) : (
                     <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="flex items-start gap-3">
@@ -353,17 +448,21 @@ export function PushNotificationsCard() {
                                 <Label>This device</Label>
                                 <p className="text-sm text-muted-foreground">
                                     {isSubscribedThisDevice
-                                        ? `Push notifications are enabled on this browser (${activeDeviceCount} active ${
+                                        ? `Push notifications are enabled on this ${
+                                              isNativeApp ? "Android device" : "browser"
+                                          } (${activeDeviceCount} active ${
                                               activeDeviceCount === 1 ? "device" : "devices"
                                           } on your account).`
-                                        : "Opt in separately on each browser or device where you want alerts."}
+                                        : isNativeApp
+                                          ? "Enable native Android alerts for messages, events, and circle updates."
+                                          : "Opt in separately on each browser or device where you want alerts."}
                                 </p>
                             </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                             {isSubscribedThisDevice ? (
                                 <>
-                                    {config.dispatchEnabled ? (
+                                    {(isNativeApp ? config.nativeFcmDispatchEnabled : config.dispatchEnabled) ? (
                                         <Button
                                             type="button"
                                             variant="outline"

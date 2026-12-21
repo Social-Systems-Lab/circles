@@ -10,7 +10,29 @@ export type WindowLike = {
         standalone?: boolean;
         userAgent?: string;
     };
+    Capacitor?: {
+        isNativePlatform?: () => boolean;
+    };
 };
+
+/**
+ * Detects whether the web app is running inside the native Capacitor Android shell.
+ */
+export function isNativeCapacitorApp(win?: WindowLike | null): boolean {
+    if (!win) {
+        return false;
+    }
+
+    try {
+        if (win.Capacitor?.isNativePlatform?.() === true) {
+            return true;
+        }
+    } catch {
+        // Ignore bridge inspection failures.
+    }
+
+    return /KamooniAndroidApp\//i.test(win.navigator?.userAgent || "");
+}
 
 export type NavigatorLike = {
     userAgent?: string;
@@ -19,11 +41,16 @@ export type NavigatorLike = {
 };
 
 /**
- * Detects whether the web app is currently running in installed/standalone display mode.
+ * Detects whether the web app is currently running in installed/standalone display mode
+ * or inside the native Capacitor Android app shell.
  */
 export function isStandaloneDisplayMode(win?: WindowLike | null): boolean {
     if (!win) {
         return false;
+    }
+
+    if (isNativeCapacitorApp(win)) {
+        return true;
     }
 
     if (win.navigator?.standalone === true) {

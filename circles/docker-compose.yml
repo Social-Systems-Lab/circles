@@ -41,6 +41,8 @@ services:
             - REGISTRATION_DEPLOYMENT_ID=${REGISTRATION_DEPLOYMENT_ID:-}
             - WEB_PUSH_ENABLED=${WEB_PUSH_ENABLED:-false}
             - WEB_PUSH_DISPATCH_ENABLED=${WEB_PUSH_DISPATCH_ENABLED:-false}
+            - FCM_PUSH_ENABLED=${FCM_PUSH_ENABLED:-false}
+            - FCM_PUSH_DISPATCH_ENABLED=${FCM_PUSH_DISPATCH_ENABLED:-false}
 
         volumes:
             - circles:/circles

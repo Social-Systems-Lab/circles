@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#346f4c" />
+        <title>Kamooni</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                --bg: #fbfbfb;
+                --card: #ffffff;
+                --brand: #346f4c;
+                --brand-dark: #28573b;
+                --text: #1b2420;
+                --muted: #5a6660;
+                --border: #e3e8e5;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #111714;
+                    --card: #1a221e;
+                    --brand: #469668;
+                    --brand-dark: #346f4c;
+                    --text: #edf2ef;
+                    --muted: #9aa8a0;
+                    --border: #2c3832;
+                }
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                min-height: 100dvh;
+                display: grid;
+                place-items: center;
+                padding: 24px;
+                background: var(--bg);
+                color: var(--text);
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            }
+            main {
+                width: 100%;
+                max-width: 360px;
+                background: var(--card);
+                border: 1px solid var(--border);
+                border-radius: 20px;
+                padding: 32px 24px;
+                text-align: center;
+                box-shadow: 0 8px 24px rgba(27, 36, 32, 0.06);
+            }
+            .emblem {
+                width: 64px;
+                height: 64px;
+                margin: 0 auto 16px;
+                border-radius: 16px;
+                background: var(--brand);
+                display: grid;
+                place-items: center;
+            }
+            h1 {
+                margin: 0 0 8px;
+                font-size: 1.5rem;
+                letter-spacing: -0.02em;
+            }
+            p {
+                margin: 0 0 24px;
+                color: var(--muted);
+                line-height: 1.5;
+                font-size: 0.95rem;
+            }
+            a.button {
+                display: inline-block;
+                width: 100%;
+                padding: 14px 20px;
+                border-radius: 12px;
+                background: var(--brand);
+                color: #ffffff;
+                text-decoration: none;
+                font-weight: 600;
+                font-size: 0.95rem;
+            }
+            a.button:active {
+                background: var(--brand-dark);
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <div class="emblem" aria-hidden="true">
+                <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+                    <circle cx="18" cy="18" r="12" stroke="#ffffff" stroke-width="2.75" />
+                    <circle cx="18" cy="18" r="5" fill="#ffffff" />
+                </svg>
+            </div>
+            <h1>Kamooni</h1>
+            <p>Connect. Collaborate. Create Change.</p>
+            <a class="button" href="https://kamooni.org">Open Kamooni</a>
+        </main>
+    </body>
+</html>

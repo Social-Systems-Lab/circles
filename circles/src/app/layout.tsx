@@ -24,6 +24,8 @@ import { LocalMeetingProvider } from "@/components/modules/events/use-event-join
 import { MeetingInvitationFeed } from "@/components/modules/events/meeting-invitations";
 import Meeting from "./dev/meeting/meeting";
 import { PwaLifecycle } from "@/components/pwa/pwa-lifecycle";
+import { NativeAppBridge } from "@/components/mobile/native-app-bridge";
+import { NativePushManager } from "@/components/mobile/native-push-manager";
 
 // Disable caching for this layout to prevent the "hard refresh bug"
 export const dynamic = "force-dynamic";
@@ -86,6 +88,8 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                             {meetingSite && <MeetingInvitationFeed />}
                             <Authenticator />
                             <PwaLifecycle />
+                            <NativeAppBridge />
+                            <NativePushManager />
                             <MobileInstallBanner />
                             <ImageGallery />
                             <Onboarding />
@@ -93,6 +97,22 @@ const RootLayout = async ({ children }: RootLayoutProps) => {
                             <FeedPostDialog /> {/* Add FeedPostDialog here */}
                         </main>
                     </ChatRoomListProvider></LocalMeetingProvider>
+                    <Script id="native-theme-init" strategy="beforeInteractive">
+                        {`
+                        (function() {
+                            try {
+                                if (!/KamooniAndroidApp\\//i.test(navigator.userAgent || "")) return;
+                                var root = document.documentElement;
+                                root.classList.add("kamooni-native-app");
+                                var pref = localStorage.getItem("kamooni_native_theme_preference_v1");
+                                var isDark = pref === "dark" || (pref !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+                                root.classList.toggle("kamooni-native-dark", isDark);
+                                root.classList.toggle("dark", isDark);
+                                root.style.colorScheme = isDark ? "dark" : "light";
+                            } catch (e) {}
+                        })();
+                        `}
+                    </Script>
                     <Script id="version-check">
                         {`
                         (function() {

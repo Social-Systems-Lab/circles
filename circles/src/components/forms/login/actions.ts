@@ -9,6 +9,7 @@ import path from "path";
 import { toAuthenticatedClientUser } from "@/lib/data/client-user-dto";
 import { headers } from "next/headers";
 import { resolvePostLoginRedirect } from "@/lib/auth/post-login-navigation";
+import { ANDROID_APP_DEFAULT_FEED_PATH, isKamooniAndroidUserAgent } from "@/lib/mobile/android-app-routing";
 import {
     abandonLoginAttempt,
     beginLoginAttempt,
@@ -110,7 +111,10 @@ export const submitLoginFormAction = async (values: Record<string, any>): Promis
 
         let privateUser = await getUserPrivate(user.did!);
         await createUserSession(privateUser, user.did!);
-        const redirectTo = resolvePostLoginRedirect(privateUser, values.redirectTo);
+        const defaultDestination = isKamooniAndroidUserAgent(requestHeaders.get("user-agent"))
+            ? ANDROID_APP_DEFAULT_FEED_PATH
+            : undefined;
+        const redirectTo = resolvePostLoginRedirect(privateUser, values.redirectTo, { defaultDestination });
 
         return {
             success: true,
