@@ -1,4 +1,4 @@
-name: Android Play Release (AAB)
+name: Android Release (AAB & APK)
 
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   build-android-release-aab:
-    name: Build Signed Release AAB
+    name: Build Signed Release AAB & APK
     runs-on: ubuntu-latest
 
     steps:
@@ -93,7 +93,7 @@ jobs:
           echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
           echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
-      - name: Build signed release AAB
+      - name: Build signed release AAB and APK
         working-directory: mobile/android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -103,7 +103,7 @@ jobs:
           VERSION_NAME: ${{ github.event.inputs.version_name }}
         run: |
           chmod +x gradlew
-          ./gradlew bundleRelease -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
+          ./gradlew bundleRelease assembleRelease -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
 
       - name: Remove temporary keystore
         if: always()
@@ -114,5 +114,13 @@ jobs:
         with:
           name: kamooni-android-release-aab
           path: mobile/android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kamooni-android-release-apk
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
           retention-days: 30
           if-no-files-found: error
