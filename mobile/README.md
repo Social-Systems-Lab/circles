@@ -115,7 +115,7 @@ Kamooni appears directly in Android's native **Share** menu for links, text, and
 
 ---
 
-## 6. Phase 4 — Verified App Links & Google Play Release (`.aab`)
+## 6. Phase 4 — Verified App Links & Signed Release (`.aab` & `.apk`)
 
 ### A. Generate an Android Upload Keystore (once)
 Run in a terminal with Java `keytool` (save a safe offline backup of `kamooni-upload.jks` and the passwords!):
@@ -136,10 +136,13 @@ Add these 4 **GitHub Repository Secrets** (**Settings → Secrets and variables 
 - `ANDROID_KEY_ALIAS` — `kamooni-upload`
 - `ANDROID_KEY_PASSWORD` — key password
 
-### B. Build the Signed Google Play `.aab`
-1. Open **GitHub → Actions → Android Play Release (AAB)**.
-2. Click **Run workflow** and enter `version_name` (e.g. `1.0.0`) and `version_code` (must increase each upload: `1`, `2`, `3`...).
-3. Download **`kamooni-android-release-aab`**, unzip **`app-release.aab`**, and upload to **Google Play Console**.
+### B. Build the Signed Release `.aab` and `.apk`
+1. Open **GitHub → Actions → Android Release (AAB & APK)**.
+2. Click **Run workflow** and enter `version_name` (e.g. `1.0.0`) and `version_code` (must increase each release: `1`, `2`, `3`...).
+3. Download **`kamooni-android-release-apk`** (`app-release.apk`) to share with direct beta testers so future releases upgrade seamlessly without uninstalling.
+4. Download **`kamooni-android-release-aab`** (`app-release.aab`) to upload to **Google Play Console**.
+
+> **Seamless beta APK → Google Play upgrades:** Keep `kamooni-upload.jks` backed up safely outside git. When creating the app in **Google Play Console → Play App Signing**, choose **"Export and upload a key from Java keystore"** (PEPK import) to upload this same key as the app signing key so beta APK testers can upgrade directly via Google Play without uninstalling.
 
 ### C. Enable Verified App Links (`/.well-known/assetlinks.json`)
 Once your app is registered in **Google Play Console → Setup → App signing**, copy the **SHA-256 certificate fingerprint** and add it to server `.env`:
