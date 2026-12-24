@@ -920,12 +920,12 @@ const MapBox = ({
             if (active && !badge) {
                 const icon = document.createElement("span");
                 icon.dataset.meetingBadge = "";
-                icon.title = "I möte nu";
+                icon.title = "In a meeting";
                 icon.style.cssText = "position:absolute;right:-9px;top:-8px;border-radius:20px;box-shadow:0 2px 6px #0004;border:2px solid white;padding:4px;background:#13734c;color:white";
                 icon.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="1" y="5" width="15" height="14" rx="3"/><path d="M17 10l6-4v12l-6-4z"/></svg>';
                 element.appendChild(icon);
             }
-            if (item) element.setAttribute("aria-label", getMarkerTitle(item) + (active ? " · I möte nu" : ""));
+            if (item) element.setAttribute("aria-label", getMarkerTitle(item) + (active ? " · In a meeting" : ""));
         });
     }, [invitations, displayedContent, zoomContent, meetingPins]);
 
@@ -977,7 +977,7 @@ const MapBox = ({
                     ))}
                     <button
                         className="pointer-events-auto absolute bottom-12 right-4 rounded-full bg-white p-2 shadow"
-                        aria-label="Centrera mötet"
+                        aria-label="Center meeting"
                         onClick={() => map.current?.flyTo({ center: [-22, 24], zoom: compactMeeting ? 0.5 : 1.4 })}
                     >
                         <TbFocus2 size={26} />

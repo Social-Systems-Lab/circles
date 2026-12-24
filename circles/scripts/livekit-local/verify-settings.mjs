@@ -39,23 +39,23 @@ export async function verifySettings({ a, db, open, click, url }) {
         if (process.argv.includes("--from-meeting")) {
             await page.setViewportSize({ width: 1360, height: 840 });
             await go(url + "dev/meeting");
-            await page.getByRole("link", { name: "Planera ett event" }).click();
+            await page.getByRole("link", { name: "Plan an event" }).click();
         } else {
             await go(shortcut);
         }
         await page.waitForURL(settings + "?from=meeting");
-        await page.getByRole("heading", { name: "Planera ett event", exact: true }).waitFor();
+        await page.getByRole("heading", { name: "Plan an event", exact: true }).waitFor();
         if (repository) assert.equal(await page.locator('form [role="switch"]').count(), 1);
         await toggle.waitFor();
         assert.equal(await toggle.getAttribute("aria-checked"), "false");
         console.log("Settings: direct load, mobile reload and disabled module OK");
         await page.waitForLoadState("load");
-        const save = page.getByRole("button", { name: "Spara och fortsätt", exact: true });
+        const save = page.getByRole("button", { name: "Save and continue", exact: true });
         assert.ok(await save.isDisabled());
         await toggle.click();
         await page.locator('form [role="switch"][aria-checked="true"]').waitFor({ timeout: 5000 });
         assert.equal(await toggle.getAttribute("aria-checked"), "true");
-        await click(page, "Spara och fortsätt");
+        await click(page, "Save and continue");
         await page.waitForURL(base + "/events/create", { waitUntil: "commit", timeout: 90000 });
         await page.locator("#title").waitFor();
         if (repository) {

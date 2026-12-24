@@ -81,7 +81,7 @@ export async function middleware(request: NextRequest) {
     if (
         !token &&
         /^\/circles\/[\w-]+\/events\/[a-f\d]{24}(?:_\d+)?$/i.test(pathname) &&
-        request.nextUrl.searchParams.get("respond") === "1"
+        (request.method === "GET" || request.nextUrl.searchParams.get("respond") === "1")
     ) {
         if (localAction) return actionFailure(401);
         const loginUrl = new URL("/login", request.url);

@@ -21,20 +21,20 @@ import ContentPreview from "@/components/layout/content-preview";
 
 export function EventSummary({ event }) {
     if (!event) return null;
-    const date = new Intl.DateTimeFormat("sv-SE", {
+    const date = new Intl.DateTimeFormat("en-GB", {
         dateStyle: "full",
         ...(event.allDay ? { timeZone: "UTC" } : { timeStyle: "short" }),
     });
-    const time = new Intl.DateTimeFormat("sv-SE", { timeStyle: "short" });
+    const time = new Intl.DateTimeFormat("en-GB", { timeStyle: "short" });
     return (
         <div className="event-brief">
-            {event.cover && <Image unoptimized width={720} height={360} alt="Eventets omslagsbild" src={event.cover} />}
+            {event.cover && <Image unoptimized width={720} height={360} alt="Event cover" src={event.cover} />}
             <div className="brief-meta">
                 <CalendarDays />
                 <span>
                     {date.format(event.starts)}
                     {event.allDay
-                        ? " · Heldag"
+                        ? " · All day"
                         : event.ends > event.starts
                           ? " – " +
                             (new Date(event.ends).toDateString() === new Date(event.starts).toDateString()
@@ -52,7 +52,7 @@ export function EventSummary({ event }) {
             )}
             <div className="brief-meta">
                 {event.hybrid ? <MapPin /> : <Video />}
-                {event.hybrid ? "På plats och via video" : "Videomöte i Kamooni"}
+                {event.hybrid ? "In person and online" : "Kamooni video meeting"}
             </div>
             {event.description && <p>{event.description}</p>}
         </div>
@@ -62,8 +62,8 @@ export function EventSummary({ event }) {
 export function GuestNudge({ href, inCall = false }) {
     return (
         <div className="guest-nudge">
-            <strong>{inCall ? "Spara kontakten efter mötet" : "Du kan delta utan konto"}</strong>
-            <span>Med en profil kan du följa arrangörer och spara event.</span>
+            <strong>{inCall ? "Stay in touch after the meeting" : "You can join without an account"}</strong>
+            <span>Create a profile to follow hosts and save events.</span>
             <div>
                 <Link
                     prefetch={false}
@@ -71,11 +71,11 @@ export function GuestNudge({ href, inCall = false }) {
                     rel="noopener"
                     href={"/signup?redirectTo=" + encodeURIComponent(href)}
                 >
-                    Skapa konto{inCall ? " ↗" : ""}
+                    Create account{inCall ? " ↗" : ""}
                 </Link>
                 {!inCall && (
                     <Link prefetch={false} href={"/login?redirectTo=" + encodeURIComponent(href)}>
-                        Logga in
+                        Sign in
                     </Link>
                 )}
             </div>
@@ -100,24 +100,24 @@ export default function CallPanel({
     const [tab, setTab] = useState("people");
     const event = status?.event;
     return (
-        <aside className="room-panel" aria-label="Mötespanel">
+        <aside className="room-panel" aria-label="Meeting panel">
             <div className="room-tabs">
                 {profileOpen ? (
-                    <button onClick={closeProfile}>← Tillbaka</button>
+                    <button onClick={closeProfile}>← Back</button>
                 ) : (
                     <>
                         <button aria-pressed={tab === "people"} onClick={() => setTab("people")}>
                             <UsersRound />
-                            Deltagare
+                            Participants
                         </button>
                         <button aria-pressed={tab === "info"} onClick={() => setTab("info")}>
                             <Info />
-                            Om mötet
+                            About
                         </button>
                     </>
                 )}
                 <button
-                    aria-label={profileOpen ? "Stäng profil" : "Stäng mötespanel"}
+                    aria-label={profileOpen ? "Close profile" : "Close meeting panel"}
                     onClick={profileOpen ? closeProfile : close}
                 >
                     <X />
@@ -131,7 +131,7 @@ export default function CallPanel({
                 <div className="room-body">
                     {tab === "people" ? (
                         <>
-                            <h2>Med i samtalet</h2>
+                            <h2>In the call</h2>
                             {people.map((person) => {
                                 const speaking = person.isSpeaking && person.isMicrophoneEnabled;
                                 const picture = person.attributes.profilePicture;
@@ -153,9 +153,9 @@ export default function CallPanel({
                                         <span>
                                             <strong>
                                                 {person.name}
-                                                {person.isLocal ? " (du)" : ""}
+                                                {person.isLocal ? " (you)" : ""}
                                             </strong>
-                                            <small>{speaking ? "Talar" : isHost ? "Värd" : "Deltagare"}</small>
+                                            <small>{speaking ? "Speaking" : isHost ? "Host" : "Participant"}</small>
                                         </span>
                                         {speaking ? <AudioLines /> : person.isMicrophoneEnabled ? <Mic /> : <MicOff />}
                                         <ChevronRight />
@@ -165,13 +165,12 @@ export default function CallPanel({
                         </>
                     ) : (
                         <>
-                            <h2>{event?.title || "Kartmöte"}</h2>
+                            <h2>{event?.title || "Map meeting"}</h2>
                             {event ? (
                                 <EventSummary event={event} />
                             ) : (
                                 <p>
-                                    Växla mellan globen och videovyn. Bara de som själva väljer en plats får en markör i
-                                    mötet.
+                                    Switch between map and video. Only people who choose a location appear on the map.
                                 </p>
                             )}
                         </>
@@ -184,7 +183,7 @@ export default function CallPanel({
                                 disabled={!status || busy}
                                 onClick={() => change(status.enabled ? "close" : "open")}
                             >
-                                Anonym visning {status?.enabled ? "på" : "av"}
+                                Anonymous viewing {status?.enabled ? "on" : "off"}
                                 <b />
                             </button>
                         )}
@@ -196,12 +195,12 @@ export default function CallPanel({
                                     disabled={busy}
                                     onClick={() => change(status.inviting ? "unshare-meeting" : "share-meeting")}
                                 >
-                                    <Radio /> Bjud in via min profil
+                                    <Radio /> Invite via my profile
                                     <b />
                                 </button>
                                 <p>
-                                    Alla kan se mötet på din profil och på din befintliga kartnål tills du stänger av
-                                    eller lämnar. Ingen kamerabild delas där.
+                                    Everyone can see the invitation on your profile and existing map pin until you
+                                    disable it or leave. Your camera stays private there.
                                 </p>
                             </div>
                         )}

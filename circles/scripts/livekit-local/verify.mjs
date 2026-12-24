@@ -17,7 +17,7 @@ const url = testSite
       : app
         ? "http://127.0.0.1:3212/"
         : "http://127.0.0.1:3211/";
-const below = "Färre än 5 anonyma tittare";
+const below = "Fewer than 5 anonymous viewers";
 const status = async () => (await fetch(url + "status")).json();
 assert.equal((await status()).active, false, "Use an empty demo room");
 // Chrome's default short beeps don't reliably cross LiveKit's speaking threshold.
@@ -37,10 +37,11 @@ wav.write("data", 36);
 wav.writeUInt32LE(96000, 40);
 for (let i = 0; i < 36000; i++) wav.writeInt16LE(14000 * Math.sin(i * 0.04 + 16 * Math.sin(i * 0.001)), 44 + i * 2);
 await writeFile(sound, wav);
+const speech = profiles && process.argv.includes("--experience") && process.env.MEETING_TEST_SPEECH;
 const browser = await chromium.launch({
     channel: "chrome",
     headless: true,
-    args: ["--use-fake-device-for-media-stream", "--use-file-for-fake-audio-capture=" + sound, "--mute-audio"],
+    args: ["--use-fake-device-for-media-stream", "--use-file-for-fake-audio-capture=" + (speech || sound), "--mute-audio"],
 });
 const click = (page, name) => page.getByRole("button", { name, exact: true }).click();
 const shown = (page, text) => page.getByText(text, { exact: true }).first().waitFor();
@@ -66,6 +67,8 @@ async function open(host = false, cookie) {
     });
     page.on("request", (request) => {
         const target = new URL(request.url());
+        if (process.argv.includes("--experience") &&
+            (target.hostname === "huggingface.co" || target.hostname.endsWith(".hf.co"))) return;
         if (app && ["api.mapbox.com", "events.mapbox.com", ""].includes(target.hostname)) return;
         if (
             !request.url().startsWith(url) ||
@@ -141,7 +144,7 @@ async function open(host = false, cookie) {
         }),
     );
     if (
-        ["--calendar", "--settings", "--event-filters", "--checklist", "--attendance"].some((flag) =>
+        ["--covers", "--calendar", "--settings", "--event-filters", "--checklist", "--attendance"].some((flag) =>
             process.argv.includes(flag),
         )
     ) {
@@ -150,6 +153,8 @@ async function open(host = false, cookie) {
     }
     if (profiles) {
         await page.route(/^https?:\/\/(?!localhost:3214\/)/, (route) => route.abort());
+        if (process.argv.includes("--experience"))
+            await page.route(/^https:\/\/(?:huggingface\.co|[\w.-]+\.hf\.co)\//, (route) => route.continue());
         // A deterministic empty base layer lets Mapbox project the real application pins offline.
         await page.route(/^https:\/\/api\.mapbox\.com\/styles\/v1\//, (route) =>
             route.fulfill({
@@ -287,8 +292,8 @@ try {
                     return viewer;
                 }),
             );
-            await shown(host, "5–9 anonyma tittare");
-            assert.deepEqual(await status(), { active: true, enabled: true, range: "5–9 anonyma tittare" });
+            await shown(host, "5–9 anonymous viewers");
+            assert.deepEqual(await status(), { active: true, enabled: true, range: "5–9 anonymous viewers" });
             await more[0].close();
             await checkHost(
                 host,

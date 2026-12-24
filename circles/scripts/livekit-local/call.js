@@ -15,7 +15,7 @@ export async function post(path, control, { proof, point, eventId, alias } = {})
         },
     });
     const data = await response.json();
-    if (!response.ok) throw Error(data.error || "Det gick inte att ändra rummet.");
+    if (!response.ok) throw Error(data.error || "Could not update the room.");
     return data;
 }
 

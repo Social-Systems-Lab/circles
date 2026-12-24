@@ -6,9 +6,9 @@ import { openingMessage, type AttendanceMode, type VideoProvider } from "./event
 import styles from "./event-attendance.module.css";
 
 const modes = [
-    { id: "place", label: "På plats", Icon: MapPin },
-    { id: "video", label: "Videomöte", Icon: Video },
-    { id: "hybrid", label: "På plats och via video", Icon: Presentation },
+    { id: "place", label: "In person", Icon: MapPin },
+    { id: "video", label: "Video meeting", Icon: Video },
+    { id: "hybrid", label: "In person and online", Icon: Presentation },
 ] as const;
 
 type Props = {
@@ -43,7 +43,7 @@ export default function EventAttendanceOptions({
     return (
         <div className={styles.panel} data-event-attendance="">
             <fieldset>
-                <legend>Hur kan man delta?</legend>
+                <legend>How will people attend?</legend>
                 <div className={styles.modes}>
                     {modes.map(({ id, label, Icon }) => (
                         <label className={styles.mode} key={id}>
@@ -63,23 +63,23 @@ export default function EventAttendanceOptions({
             {mode !== "place" && (
                 <div className={styles.section}>
                     <fieldset>
-                        <legend>Var hålls videomötet?</legend>
+                        <legend>Where will the video call take place?</legend>
                         <label className={styles.provider}>
                             <input
                                 type="radio"
                                 name="provider"
                                 value="kamooni"
                                 checked={provider === "kamooni"}
-                                aria-label="I Kamooni"
+                                aria-label="On Kamooni"
                                 onChange={() => onProvider("kamooni")}
                             />
                             <span>
-                                <strong>I Kamooni</strong>
+                                <strong>On Kamooni</strong>
                                 <span className={styles.hint}>
                                     {recurring
-                                        ? "Kamooni skapar ett eget videorum för varje tillfälle."
-                                        : "Kamooni skapar ett videorum åt dig."}{" "}
-                                    Deltagarna ansluter från eventsidan.
+                                        ? "Each date gets its own video room."
+                                        : "Kamooni will create a video room for you."}{" "}
+                                    Share the event link after publishing so people can RSVP and join.
                                 </span>
                                 {provider === "kamooni" && (
                                     <span className={styles.time} aria-live="polite">
@@ -95,20 +95,20 @@ export default function EventAttendanceOptions({
                                 name="provider"
                                 value="external"
                                 checked={provider === "external"}
-                                aria-label="Med en extern möteslänk"
+                                aria-label="Use an external link"
                                 onChange={() => onProvider("external")}
                             />
                             <span>
-                                <strong>Med en extern möteslänk</strong>
+                                <strong>Use an external link</strong>
                                 <span className={styles.hint}>
-                                    Klistra in en länk från till exempel Zoom, Teams eller Google Meet.
+                                    Paste a link from Zoom, Teams or Google Meet.
                                 </span>
                             </span>
                         </label>
                     </fieldset>
                     {provider === "external" && (
                         <label className="mt-4 block text-sm font-medium">
-                            Möteslänk
+                            Meeting link
                             <Input
                                 className="mt-1.5"
                                 id="virtualUrl"
@@ -122,15 +122,14 @@ export default function EventAttendanceOptions({
                     )}
                     {mode === "video" && hasSavedPlace && (
                         <div className="mt-3 text-sm text-amber-900" role="status">
-                            Den sparade platsen tas bort när du sparar. Välj ”På plats och via video” för att behålla
-                            den.
+                            Saving will remove the location. Choose “In person and online” to keep it.
                         </div>
                     )}
                 </div>
             )}
             {mode !== "video" && (
                 <div className={styles.section}>
-                    <div className="mb-3 text-base font-semibold">Plats för eventet</div>
+                    <div className="mb-3 text-base font-semibold">Event location</div>
                     {children}
                 </div>
             )}

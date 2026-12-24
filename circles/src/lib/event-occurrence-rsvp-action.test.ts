@@ -34,7 +34,7 @@ assert.match(
 
 const detailSource = readFileSync("src/components/modules/events/event-detail.tsx", "utf8");
 assert.match(detailSource, /For this meeting only/, "occurrence RSVP scope is prominent and concise");
-assert.match(detailSource, />\s*Attend\s*</, "an unselected recurring occurrence offers Attend");
+assert.match(detailSource, /onClick=\{onGoing\}[\s\S]*?"I’ll attend"/, "an unselected recurring occurrence offers Attend");
 assert.match(detailSource, />\s*Attending\s*</, "Going is rendered as a clear Attending status");
 assert.match(detailSource, />\s*Not attending\s*</, "occurrence RSVP removal uses occurrence-scoped wording");
 assert.match(detailSource, /rsvpEventOccurrenceAction/, "recurring occurrence UI uses the occurrence RSVP action");
@@ -47,18 +47,8 @@ assert.match(detailSource, /: await rsvpEventAction/, "non-recurring RSVP contin
 assert.match(detailSource, /: await cancelRsvpAction/, "non-recurring removal continues using the legacy action");
 assert.match(
     detailSource,
-    /if \(!isRecurringOccurrence\)[\s\S]*?>\s*Attend\s*</,
-    "an unselected non-recurring event offers Attend",
-);
-assert.match(
-    detailSource,
-    /if \(!isRecurringOccurrence\)[\s\S]*?>\s*Attending\s*</,
-    "non-recurring Going is rendered as Attending",
-);
-assert.match(
-    detailSource,
-    /if \(!isRecurringOccurrence\)[\s\S]*?>\s*Not attending\s*</,
-    "non-recurring removal says Not attending",
+    /if \(isRecurringOccurrence\) \{\s*onRsvp\("going"\);\s*\} else \{\s*setRsvpDialogOpen\(true\)/,
+    "only single-event attendance opens the visibility dialog",
 );
 assert.match(
     detailSource,
@@ -111,8 +101,8 @@ assert.match(
 );
 assert.match(
     timelineSource,
-    /if \(joinState\.isEnabled && joinState\.href\)[\s\S]*?window\.open\(joinState\.href, "_blank", "noopener,noreferrer"\)/,
-    "existing Join click behavior remains unchanged",
+    /if \(\(joinState\.isEnabled \|\| joinState\.internal\) && joinState\.href\)[\s\S]*?window\.open\(joinState\.href, "_blank", "noopener,noreferrer"\)/,
+    "internal lobbies are available early while external Join links retain the time check",
 );
 assert.match(
     eventDataSource,

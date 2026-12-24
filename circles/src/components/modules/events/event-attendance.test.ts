@@ -27,13 +27,13 @@ test("reopening an external or unfinished event does not create a room", () => {
 
 test("room times track the submitted start including the day boundary and all-day convention", () => {
     const day = "2026-12-19";
-    assert.match(openingMessage(day, "12:00", false, false), /11\.45, 15 minuter/);
-    assert.match(openingMessage(day, "00:00", false, true), /första rummet öppnar kl. 23\.45 dagen före/);
+    assert.match(openingMessage(day, "12:00", false, false), /11:45, 15 minutes/);
+    assert.match(openingMessage(day, "00:00", false, true), /first room opens at 23:45 the previous day/);
     assert.equal(eventStart(day, "12:00", true).toISOString(), day + "T00:00:00.000Z");
     assert.ok(
         openingMessage(day, "12:00", true, false).includes(
-            new Date(Date.parse(day) - 900000).toTimeString().slice(0, 5).replace(":", "."),
+            new Date(Date.parse(day) - 900000).toTimeString().slice(0, 5),
         ),
     );
-    assert.equal(openingMessage("", "", false, false), "Rummet öppnar 15 minuter före start.");
+    assert.equal(openingMessage("", "", false, false), "The room opens 15 minutes before the start.");
 });

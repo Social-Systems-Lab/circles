@@ -91,7 +91,7 @@ function EventsTabsContent({ circleId, circleHandle, isOwnProfile, events, canCr
         fetchEvents().catch((error: unknown) => {
             if (!current) return;
             setFilteredEvents([]);
-            setLoadError(isPageAccessError(error) ? error.message : "Det gick inte att hämta eventen. Försök igen.");
+            setLoadError(isPageAccessError(error) ? error.message : "Could not load events. Try again.");
         });
         return () => {
             current = false;
@@ -200,7 +200,7 @@ function EventsTabsContent({ circleId, circleHandle, isOwnProfile, events, canCr
                         router.refresh();
                     }}
                 >
-                    Försök igen
+                    Try again
                 </button>
             </div>
         );

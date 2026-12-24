@@ -216,7 +216,7 @@ export const CirclePreview = ({
                             href={getCircleDefaultPath(circle)}
                             onClick={() => setContentPreview(undefined)}
                         >
-                            Öppna Kamooni-profil
+                            Open Kamooni profile
                         </Link>
                     )}
                     {memberCount > 0 && (

@@ -87,12 +87,12 @@ export function ProfileMeetingInvite({ handle }: { handle?: string }) {
             )}
             <div className="p-3">
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
-                    <Video size={16} /> I möte nu
+                    <Video size={16} /> In a meeting
                 </div>
                 <div className="my-2 text-base font-semibold leading-tight text-emerald-950">{invite.title}</div>
                 <div className="flex flex-wrap gap-2 text-sm font-medium">
                     <button className="rounded-lg bg-emerald-800 px-3 py-2 text-white" onClick={() => enter("join")}>
-                        Delta
+                        Join meeting
                     </button>
                     {invite.enabled && (
                         <button
@@ -100,7 +100,7 @@ export function ProfileMeetingInvite({ handle }: { handle?: string }) {
                             onClick={() => enter("watch")}
                         >
                             <Eye size={16} />
-                            Titta anonymt
+                            Watch anonymously
                         </button>
                     )}
                 </div>

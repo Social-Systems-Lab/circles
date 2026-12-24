@@ -209,6 +209,23 @@ function renderMeetingLink(options: EmailOptions, meetingOrigin?: string, member
     };
 }
 
+function renderMeetingReminder(options: EmailOptions, origin: string, meetingOrigin?: string) {
+    const { title, when, actionUrl } = options.templateModel;
+    if (typeof title !== "string" || !title.trim() || typeof when !== "string") throw new EmailDeliveryError();
+    const url = actionUrl ? new URL(actionUrl) : undefined;
+    if (url && (url.origin !== new URL(origin).origin || url.username || url.password ||
+        !/^\/circles\/[\w-]+\/events\/[a-f\d]{24}(?:_\d+)?$/i.test(url.pathname) ||
+        url.search !== "?respond=1" || url.hash !== "#event-rsvp")) throw new EmailDeliveryError();
+    const meeting = renderMeetingLink(options, meetingOrigin, url?.pathname.split("/").pop());
+    if (!url && !meeting.text) throw new EmailDeliveryError();
+    return {
+        subject: "Your Kamooni meeting starts soon",
+        text: [title, when, meeting.text, url && "View event or change RSVP\n" + url.href].filter(Boolean).join("\n\n"),
+        html: `<h2>${escapeHtml(title)}</h2><p>${escapeHtml(when)}</p>` + meeting.html +
+            (url ? `<p><a href="${escapeHtml(url.href)}">View event or change RSVP</a></p>` : ""),
+    };
+}
+
 function renderEventInvitation(options: EmailOptions, origin: string, meetingOrigin?: string) {
     const { title, when, location, actionUrl } = options.templateModel;
     if (![title, when, location, actionUrl].every((value) => typeof value === "string" && value.trim())) {
@@ -228,8 +245,16 @@ function renderEventInvitation(options: EmailOptions, origin: string, meetingOri
     const meeting = renderMeetingLink(options, meetingOrigin, url.pathname.split("/").pop());
     return {
         subject: "You're invited to an event in Kamooni",
-        text: `You're invited to ${title}\n\nWhen: ${when}\nWhere: ${location}${meeting.text ? "\n\n"+meeting.text : ""}\n\nRespond in Kamooni:\n${url}\n`,
-        html: `<p>You're invited to <strong>${escapeHtml(title)}</strong></p><p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(location)}</p>${meeting.html}<p><a href="${escapeHtml(url.toString())}">Respond in Kamooni</a></p>`,
+        text: [
+            `You're invited to ${title}`,
+            `When: ${when}\nWhere: ${location}`,
+            `RSVP and add to calendar\n${url}`,
+            meeting.text,
+        ].filter(Boolean).join("\n\n"),
+        html: `<p>You're invited to <strong>${escapeHtml(title)}</strong></p>` +
+            `<p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(location)}</p>` +
+            `<p><a href="${escapeHtml(url.toString())}"><strong>RSVP and add to calendar</strong></a></p>` +
+            meeting.html,
     };
 }
 
@@ -256,16 +281,16 @@ function renderGuestEventInvitation(options: EmailOptions, origin: string, meeti
         text: [
             `You're invited to ${title}`,
             `When: ${when}\nWhere: ${location}`,
+            `Will you attend? Respond here\n${respond}`,
             meeting.text,
             description,
-            `Respond to the invitation:\n${respond}`,
             `Download calendar file:\n${calendar}`,
         ].filter(Boolean).join("\n\n"),
         html: `<p>You're invited to <strong>${escapeHtml(title)}</strong></p>` +
             `<p>When: ${escapeHtml(when)}<br>Where: ${escapeHtml(location)}</p>` +
+            `<p><a href="${escapeHtml(respond.href)}"><strong>Will you attend? Respond here</strong></a></p>` +
             meeting.html +
             (description ? `<p>${escapeHtml(description)}</p>` : "") +
-            `<p><a href="${escapeHtml(respond.href)}">Respond to the invitation</a></p>` +
             `<p><a href="${escapeHtml(calendar.href)}">Download calendar file</a></p>`,
     };
 }
@@ -338,6 +363,7 @@ export async function sendEmailWithDependencies(
     try {
         configuration = resolveEmailTransportConfiguration(dependencies.role, dependencies.env);
         const eventRenderer =
+            options.templateAlias === "meeting-reminder" ? renderMeetingReminder :
             options.templateAlias === "event-invitation" ? renderEventInvitation :
                 options.templateAlias === "event-guest-invitation" ? renderGuestEventInvitation : undefined;
         const eventInvitation = eventRenderer?.(

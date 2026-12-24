@@ -300,7 +300,7 @@ const EventCard: React.FC<{
                         size="sm"
                         type="button"
                         variant={joinState.isEnabled ? "default" : "outline"}
-                        disabled={!joinState.isEnabled}
+                        disabled={!joinState.isEnabled && !(joinState.internal && joinState.href && e.stage === "open")}
                         className={cn(
                             joinState.isEnabled && "bg-green-600 text-white hover:bg-green-700",
                             !joinState.isEnabled &&
@@ -312,7 +312,7 @@ const EventCard: React.FC<{
                         onClick={(ev) => {
                             ev.preventDefault();
                             ev.stopPropagation();
-                            if (joinState.isEnabled && joinState.href) {
+                            if ((joinState.isEnabled || joinState.internal) && joinState.href) {
                                 if (joinState.internal) {
                                     onNavigate?.();
                                     router.push(joinState.href);

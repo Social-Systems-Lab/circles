@@ -25,6 +25,7 @@ export function guestInvitationPage() {
     h1 { line-height: 1.15; } p { margin-block: .65rem; }
     button { background: white; border: 1px solid #597261; border-radius: 6px; color: inherit; cursor: pointer;
              font: inherit; margin: .25rem .25rem .25rem 0; padding: .45rem .75rem; }
+    #meeting:not([hidden]) { display: inline-block; font-weight: 600; padding-block: .6rem; }
     button[aria-pressed=true] { background: #28573e; color: white; }
     button:disabled { cursor: wait; } fieldset { border: 0; margin: 1rem 0 .5rem; padding: 0; }
     legend { font-weight: 600; } a { color: #28573e; }
@@ -37,14 +38,14 @@ export function guestInvitationPage() {
       <p id="when"></p>
       <p id="location"></p>
       <a id="meeting" rel="noreferrer" hidden>Open meeting link</a>
-      <p id="description"></p>
       <fieldset id="responses">
-        <legend>Your response</legend>
+        <legend>Will you attend?</legend>
         <button type="button" value="going" aria-pressed="false">${guestResponseLabel.going}</button>
         <button type="button" value="interested" aria-pressed="false">${guestResponseLabel.interested}</button>
         <button type="button" value="declined" aria-pressed="false">${guestResponseLabel.declined}</button>
       </fieldset>
       <button type="button" id="download">Download calendar file (.ics)</button>
+      <p id="description"></p>
     </section>
     <p id="status" role="status">Loading invitation…</p>
     <noscript>Enable JavaScript to open this invitation and respond.</noscript>
@@ -77,7 +78,7 @@ export function guestInvitationPage() {
       for (const button of responses.querySelectorAll('button')) {
         button.setAttribute('aria-pressed', String(button.value === data.status));
       }
-      status.textContent = saved ? 'Response saved. You can change it here.' : '';
+      status.textContent = data.status === 'going' ? 'You’re attending. You can change your response here.' : saved ? 'Response saved. You can change it here.' : '';
     }
 
     async function downloadCalendar() {

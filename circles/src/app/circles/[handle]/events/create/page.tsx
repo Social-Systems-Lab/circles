@@ -40,7 +40,7 @@ export default async function CreateEventPage(props: PageProps) {
                 <Button asChild className="mt-4">
                     <Link href={`/circles/${circleHandle}/events`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        {localSite ? "Tillbaka till event" : "Back to Events"}
+                        Back to Events
                     </Link>
                 </Button>
             </div>
@@ -53,10 +53,10 @@ export default async function CreateEventPage(props: PageProps) {
                 <Button asChild variant="ghost" className="mr-2">
                     <Link href={`/circles/${circleHandle}/events`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        {localSite ? "Tillbaka till event" : "Back to Events"}
+                        Back to Events
                     </Link>
                 </Button>
-                <h1 className="text-2xl font-bold">{localSite ? "Skapa event" : "Create Event"}</h1>
+                <h1 className="text-2xl font-bold">Create Event</h1>
             </div>
 
             <div className="p-4">

@@ -119,12 +119,12 @@ test("all-day rooms include the full last calendar date on both server and clien
     assert.equal(open(day, "2026-03-28T23:45:00.000Z"), true);
     assert.equal(open(day, "2026-03-29T16:30:00Z"), true);
     assert.equal(open(day, "2026-03-29T23:59:59.999Z"), true);
-    assert.equal(open(day, "2026-03-30T00:00:00.000Z"), false);
+    assert.equal(open(day, "2026-03-30T00:00:00.000Z"), true);
     assert.equal(open({ ...day, endAt: undefined }, "2026-03-29T22:00:00Z"), true);
     assert.equal(open({ ...day, stage: "cancelled" }, "2026-03-29T12:00:00Z"), false);
     const multi = { ...day, endAt: last, isHybrid: true, isVirtual: false };
     assert.equal(open(multi, "2026-03-31T18:00:00Z"), true);
-    assert.equal(open(multi, "2026-04-01T00:00:00Z"), false);
+    assert.equal(open(multi, "2026-04-01T00:00:00Z"), true);
     assert.equal(eventJoinEnd(multi as EventDisplay), Date.parse("2026-03-31T23:59:59.999Z"));
     const from = new Date("2026-03-31T12:00:00Z");
     assert.deepEqual(eventEndsOnOrAfter(from), {
@@ -133,13 +133,13 @@ test("all-day rooms include the full last calendar date on both server and clien
     assert.equal(+last, Date.parse("2026-03-31"));
 });
 
-test("local room and external join share time boundaries", () => {
+test("internal rooms stay available past the scheduled end and default duration", () => {
     for (const patch of [{}, { kamooniMeeting: false, virtualUrl: "https://example.invalid/video" }]) {
         assert.equal(state(patch, -900001)?.isEnabled, false);
         assert.equal(state(patch, -900000)?.isEnabled, true);
         assert.equal(state(patch, 3600000)?.isEnabled, true);
-        assert.equal(state(patch, 3600001)?.isEnabled, false);
-        assert.equal(state({ ...patch, endAt: undefined }, 7200001)?.isEnabled, false);
+        assert.equal(state(patch, 3600001)?.isEnabled, !patch.virtualUrl);
+        assert.equal(state({ ...patch, endAt: undefined }, 7200001)?.isEnabled, !patch.virtualUrl);
     }
 });
 test("physical events and non-Site modes never expose internal meetings", () => {

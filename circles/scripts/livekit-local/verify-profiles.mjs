@@ -55,7 +55,7 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
             };
             await db.Circles.insertOne({
                 ...fixture,
-                ...(["--events", "--calendar", "--settings", "--attendance", "--lobby"].some((flag) =>
+                ...(["--covers", "--experience", "--events", "--calendar", "--settings", "--attendance", "--lobby"].some((flag) =>
                     process.argv.includes(flag),
                 )
                     ? {
@@ -89,6 +89,14 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
         const a = await create("Demo Nora", 4, "#50afce");
         const b = await create("Demo Teo", 2, "#f5777e");
         console.log = log;
+        if (process.argv.includes("--covers")) {
+            const { verifyCovers } = await import("./verify-covers.mjs");
+            return await verifyCovers({ a, b, db, client, open, click, url });
+        }
+        if (process.argv.includes("--experience")) {
+            const { verifyExperience } = await import("./verify-experience.mjs");
+            return await verifyExperience({a, b, db, open, click, shown, url, req});
+        }
         if (process.argv.includes("--access-change")) {
             const { verifyAccessChange } = await import("./verify-access-change.mjs");
             return await verifyAccessChange({ a, db, open, url });
@@ -153,15 +161,15 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
             await host.evaluate(async () => (await fetch("/dev/meeting/identity", { method: "POST" })).status),
             404,
         );
-        await click(host, "Var värd");
-        await shown(host, "Syns som " + a.name + " · Värd");
+        await click(host, "Start meeting");
+        await shown(host, "Joining as " + a.name + " · Host");
         await img(host, '[role="dialog"]', a);
         await db.Circles.updateOne(a.owned, { $set: { name: "Changed after preview" } });
-        await click(host, "Starta som värd");
-        await shown(host, "Förhandsgranska din profil igen.");
+        await click(host, "Start as host");
+        await shown(host, "Preview your profile again.");
         await db.Circles.updateOne(a.owned, { $set: { name: a.name } });
-        await click(host, "Var värd");
-        await shown(host, "Syns som " + a.name + " · Värd");
+        await click(host, "Start meeting");
+        await shown(host, "Joining as " + a.name + " · Host");
         assert.equal(
             await host.evaluate(
                 async () =>
@@ -176,15 +184,15 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
             409,
         );
         assert.equal(await host.locator(".live-pin").count(), 0);
-        await click(host, "Starta som värd");
+        await click(host, "Start as host");
         await shown(host, below);
         await verifyIdentity(host, a, "host");
-        await click(host, "Kamera av");
-        await shown(host, "Kamera på");
-        await click(host, "Mikrofon av");
+        await click(host, "Camera off");
+        await shown(host, "Camera on");
+        await click(host, "Mic off");
         guest = await open(false, b.cookie);
-        await click(guest, "Titta anonymt");
-        await shown(guest, "Du tittar anonymt");
+        await click(guest, "Watch anonymously");
+        await shown(guest, "Watching anonymously");
         const anon = guest.info;
         assert(
             anon.permission.hidden &&
@@ -197,14 +205,14 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
         await checkHost(host, [anon.identity, anon.sid, b.handle, b.name]);
         assert.equal(await guest.locator(".live-pin,.pin-action").count(), 0);
         log("Session, preview, rejected forged identity, signed-in hidden observer and media OK");
-        await click(host, "Visa mig på kartan");
-        await shown(host, "Dela min offentliga profilplats");
+        await click(host, "Show on map");
+        await shown(host, "Share my public profile location");
         assert.equal(await guest.locator(".live-pin").count(), 0);
-        await click(host, "Dela min offentliga profilplats");
+        await click(host, "Share my public profile location");
         await pin(guest, a).waitFor();
         await guest.locator(".live-pin.talking video").waitFor();
         assert.equal(await guest.locator("[data-meeting-pin]").getAttribute("data-lng"), "-37");
-        await click(host, "Kamera på");
+        await click(host, "Camera on");
         await img(guest, ".tile", a);
         await guest.waitForFunction((pic) => {
             const face = document.querySelector(".live-pin [data-marker-face]");
@@ -222,7 +230,7 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
         );
         await pin(guest, a).click();
         await img(guest, "[data-meeting-preview]", a);
-        const profile = guest.getByRole("link", { name: "Öppna Kamooni-profil" });
+        const profile = guest.getByRole("link", { name: "Open Kamooni profile" });
         assert.equal(await profile.getAttribute("href"), "/circles/" + a.handle + "/home");
         await guest.evaluate(() => {
             window.anchor = document.querySelector(".participants audio");
@@ -232,12 +240,12 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
         await guest.waitForURL(url + "circles/" + a.handle + "/home");
         await img(guest, ".call-dock", a);
         assert.equal(await guest.locator(".call-dock .back-event,.call-dock .view-switch").count(), 0);
-        await click(guest, "Tillbaka till mötet");
+        await click(guest, "Back to meeting");
         await guest.waitForURL(url + "dev/meeting");
         await guest.locator(".room-map").waitFor();
         await click(guest, "Video");
         await img(guest, ".call-sidebar.wide", a);
-        await click(guest, "Karta");
+        await click(guest, "Map");
         await pin(guest, a).waitFor();
         assert(
             await guest.evaluate(
@@ -249,14 +257,14 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
         log(
             "Public point, video, active speaker, remote photo, hover, panel, profile navigation and persistent session OK",
         );
-        await click(guest, "Delta");
-        await shown(guest, "Syns som " + b.name);
+        await click(guest, "Join meeting");
+        await shown(guest, "Joining as " + b.name);
         await img(guest, '[role="dialog"]', b);
-        await click(guest, "Avbryt");
+        await click(guest, "Cancel");
         await checkHost(host, [anon.identity, anon.sid, b.handle, b.name]);
-        await click(guest, "Delta");
-        await click(guest, "Bekräfta och delta");
-        await shown(guest, "Kamera av");
+        await click(guest, "Join meeting");
+        await click(guest, "Confirm and join");
+        await shown(guest, "Camera off");
         await verifyIdentity(guest, b, "join");
         assert(guest.info.identity !== anon.identity);
         assert.equal(await captures(guest), 0);
@@ -265,24 +273,24 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
             await click(host, "Video");
             await host.locator(".room-video .tile").nth(1).waitFor();
             await host.screenshot({ path: process.env.SHOTS + "/kamooni-video-panel.png", animations: "disabled" });
-            await click(host, "Karta");
+            await click(host, "Map");
         }
         assert.equal(await host.locator(".live-pin").count(), 1);
-        await click(guest, "Visa mig på kartan");
-        await shown(guest, "Välj punkt på globen");
-        assert.equal(await guest.getByText("Dela min offentliga profilplats").count(), 0);
-        await click(guest, "Välj punkt på globen");
+        await click(guest, "Show on map");
+        await shown(guest, "Choose a point on the globe");
+        assert.equal(await guest.getByText("Share my public profile location").count(), 0);
+        await click(guest, "Choose a point on the globe");
         const canvas = guest.locator("canvas.mapboxgl-canvas");
         const box = await canvas.boundingBox();
         await canvas.click({ position: { x: box.width * 0.61, y: box.height * 0.5 } });
-        await shown(guest, "Dela vald punkt");
+        await shown(guest, "Share selected location");
         assert.equal(await host.locator(".live-pin").count(), 1);
-        await click(guest, "Dela vald punkt");
+        await click(guest, "Share selected location");
         await pin(host, b).waitFor();
         await pin(host, b).click();
         await img(host, "[data-meeting-preview]", b);
         assert.equal(
-            await host.getByRole("link", { name: "Öppna Kamooni-profil" }).getAttribute("href"),
+            await host.getByRole("link", { name: "Open Kamooni profile" }).getAttribute("href"),
             "/circles/" + b.handle + "/home",
         );
         assert(
@@ -290,15 +298,15 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
                 await host.evaluate(() => [...window.room.remoteParticipants.values()].map((p) => p.attributes)),
             ).includes("102.231"),
         );
-        await click(guest, "Dölj mig på kartan");
+        await click(guest, "Hide from map");
         await host.locator("[data-meeting-preview]").waitFor({ state: "detached" });
         await pin(host, b).waitFor({ state: "detached" });
         assert.deepEqual((await db.Circles.findOne(b.owned, { projection: { location: 1 } })).location, b.loc);
         await db.Circles.updateOne(a.owned, { $set: { "location.precision": 2 } });
         await pin(guest, a).waitFor({ state: "detached", timeout: 26000 });
-        await click(guest, "Lämna");
-        await click(host, "Lämna");
-        await shown(host, "Var värd");
+        await click(guest, "Leave");
+        await click(host, "Leave");
+        await shown(host, "Start meeting");
         log("Confirmation, temporary map point, unpin, unchanged saved location and privacy downgrade OK");
     } finally {
         console.log = log;
