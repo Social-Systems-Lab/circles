@@ -54,6 +54,35 @@ const stagingConfig = {
     CIRCLES_URL: "https://staging.kamooni.org",
 };
 
+test("meeting reminders carry the approved room and an optional matching RSVP link", async () => {
+    const origin = stagingConfig.CIRCLES_URL;
+    const id = "a".repeat(24) + "_1899000000000";
+    const env = {
+        ...stagingConfig, NODE_ENV: "production", KAMOONI_MEETINGS_ENABLED: "true",
+        KAMOONI_MEETING_BRIDGE: "0123456789abcdef".repeat(4),
+    };
+    const h = harness("staging", env);
+    const options = {
+        to: "test@example.invalid", templateAlias: "meeting-reminder",
+        templateModel: {
+            title: "<Weekly>", when: "10:00 UTC", meetingEventId: id, meetingUrl: origin + "/meet/" + id,
+        },
+    };
+    await sendEmailWithDependencies(options, h.dependencies);
+    const { message } = h.captured[0] as { message: { text: string; html: string } };
+    assert.ok(message.text.includes(options.templateModel.meetingUrl));
+    assert.ok(message.html.includes("&lt;Weekly&gt;"));
+    assert.ok(!message.html.includes("/circles/"));
+    const actionUrl = origin + "/circles/demo/events/" + id + "?respond=1#event-rsvp";
+    const send = (href: string) => sendEmailWithDependencies(
+        { ...options, templateModel: { ...options.templateModel, actionUrl: href } }, h.dependencies,
+    );
+    await send(actionUrl);
+    await assert.rejects(send(actionUrl.replace(id, id + "1")));
+    await assert.rejects(send(actionUrl.replace(origin, "https://example.invalid")));
+    assert.equal(h.calls.mailpit, 2);
+});
+
 test("Mailpit renders staging meeting links only for the exact invited occurrence", async () => {
     const origin = stagingConfig.CIRCLES_URL;
     const id = "a".repeat(24) + "_1899000000000";

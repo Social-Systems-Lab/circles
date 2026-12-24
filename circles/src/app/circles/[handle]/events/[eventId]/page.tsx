@@ -80,11 +80,12 @@ export default async function EventDetailPage(props: PageProps) {
             </div>
 
             <div className="mx-auto w-full max-w-4xl px-4">
-                <div className="rounded-lg bg-white p-6">
+                <div className="rounded-lg bg-white p-3 md:p-6">
                     <EventDetail
                         circle={circle}
                         circleHandle={circle.handle!}
                         event={event}
+                        signedIn={Boolean(userDid)}
                         guestAttendeeNames={guestAttendeeNames}
                         canEdit={!!canEdit}
                         canReview={!!canReview}

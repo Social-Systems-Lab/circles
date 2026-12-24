@@ -57,6 +57,25 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
         await db.Circles.updateOne(a.owned, { $addToSet: { enabledModules: "events" } });
         await db.Events.insertOne(event);
         await db.EventOccurrences.insertOne(cancel);
+        assert.equal(process.env.EMAIL_TRANSPORT, "mailpit");
+        assert.equal(process.env.MAILPIT_SMTP_HOST, "127.0.0.1");
+        const { sendMeetingReminders } = req("./src/lib/data/meeting-reminders.ts");
+        for (const user of [a, b]) await db.Circles.updateOne(user.owned, { $set: { isEmailVerified: true } });
+        await db.EventRsvps.insertOne({ eventId: id, circleId: a.id, userDid: b.owned.did, status: "going" });
+        await db.EventOccurrenceRsvps.insertOne({
+            seriesId: id,
+            occurrenceKey: key,
+            userDid: b.owned.did,
+            status: "none",
+        });
+        const remind = (at) => sendMeetingReminders(new Date(at - 600000));
+        assert.deepEqual(await remind(+startAt), { sent: 2, failed: 0 });
+        assert.deepEqual(await remind(key), { sent: 1, failed: 0 });
+        assert.deepEqual(await remind(cancelledKey), { sent: 0, failed: 0 });
+        console.log("Calendar: recurring reminders respect date-specific opt-outs and cancellation");
+        // Restore the unrelated account used to check private calendar access below.
+        await db.EventRsvps.deleteOne({ eventId: id, userDid: b.owned.did });
+        await db.EventOccurrenceRsvps.deleteOne({ seriesId: id, occurrenceKey: key, userDid: b.owned.did });
         page = await open(false, a.cookie);
         const get = (path) => page.request.get(path, { timeout: 120000 });
         const item = await get(detail + "/ics");
@@ -68,6 +87,10 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
         assert.equal((await get(list + id + "_" + cancelledKey + "/ics")).status(), 404);
         console.log("Calendar: individual, aggregate, hybrid, UTF-8, cancellation OK");
         await page.goto(detail, { waitUntil: "domcontentloaded", timeout: 120000 });
+        const lobby = page.getByRole("link", { name: "Open video lobby", exact: true });
+        await lobby.waitFor();
+        assert.equal(new URL(await lobby.getAttribute("href"), url).href, link);
+        await page.getByText(/10-minute reminder by email/).first().waitFor();
         const google = new URL(
             await page.getByRole("link", { name: "Add to Google Calendar" }).first().getAttribute("href"),
         );
@@ -75,7 +98,7 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
         assert.equal(google.searchParams.get("text"), event.title);
         assert.equal(google.searchParams.get("location"), event.location.city);
         assert.equal(google.searchParams.get("details"), event.description + "\n\n" + link);
-        await page.getByText("Öppnar 15 minuter före start.", { exact: false }).first().waitFor();
+        await page.getByText("Opens 15 minutes before the start.", { exact: false }).first().waitFor();
         await click(page, "Invite to this meeting");
         await page.getByText("Invite guests by email", { exact: true }).click();
         await page.locator("details a").filter({ hasText: link }).waitFor();
@@ -95,9 +118,13 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
             updatedAt: new Date(),
         });
         guest = await open();
+        await guest.setViewportSize({ width: 390, height: 844 });
         await guest.goto(url + "event-invitations#" + token, { waitUntil: "domcontentloaded", timeout: 120000 });
         await guest.locator("#meeting").waitFor();
         assert.equal(await guest.locator("#meeting").getAttribute("href"), link);
+        await guest.locator('button[value="going"]').click();
+        await guest.locator('button[value="going"][aria-pressed=true]').waitFor();
+        assert.equal((await invites.findOne({ tokenHash })).status, "going");
         const download = guest.waitForEvent("download");
         await guest.locator("#download").click();
         const file = await download;
@@ -105,10 +132,19 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
         assert(!guestBody.includes("/circles/") && !guestBody.includes(first));
         await file.delete();
         await guest.locator("#meeting").click();
-        await guest.getByText("Logga in och återgå till mötet", { exact: true }).waitFor();
+        await guest.getByText("Sign in to join", { exact: true }).waitFor();
         assert.equal(guest.url(), link);
         const check = await guest.request.get(url + "status", { headers: { "X-Meeting-Event": occurrenceId } });
-        assert.equal(check.status(), 404);
+        // Public summaries are available to guests, but the meeting requires sign-in.
+        assert.equal(check.status(), 200);
+        const summary = await check.json();
+        assert.equal(summary.event.guest, true);
+        assert.equal(summary.event.allowed, false);
+        assert.equal(summary.event.guestsAllowed, false);
+        const watch = await guest.request.post(url + "watch", {
+            headers: { "X-Meeting-Event": occurrenceId, Origin: new URL(url).origin },
+        });
+        assert.equal(watch.status(), 403);
         const allowed = await page.request.get(url + "status", { headers: { "X-Meeting-Event": occurrenceId } });
         assert.equal(allowed.status(), 200);
         const state = await allowed.json();
@@ -131,6 +167,8 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
                 .close()
                 .catch(() => {});
         await invites.deleteOne({ tokenHash, eventId: id });
+        await db.EventRsvps.deleteOne({ eventId: id, userDid: b.owned.did });
+        await db.EventOccurrenceRsvps.deleteOne({ seriesId: id, occurrenceKey: key, userDid: b.owned.did });
         await db.EventOccurrences.deleteOne({ seriesId: id, occurrenceKey: cancelledKey });
         await db.Events.deleteOne({ _id, createdBy: a.owned.did });
     }

@@ -85,12 +85,12 @@ try {
         assert.ok(!page.body.includes(process.env.KAMOONI_MEETING_BRIDGE));
         assert.ok(!page.body.includes('Synthetic event'));
         console.log('Private handlers and event shell OK');
-        for (const [letter,status,allowed] of [['a',200,true],['b',404],['c',404],['d',200,false],['e',200,false],['f',404]]) {
+        for (const [letter,status,allowed] of [['a',200,true],['b',404],['c',404],['d',200,false],['e',200,true],['f',404]]) {
             const result=await call(event,'circles:3000',letter);
             assert.equal(result.code,status,'unexpected status '+letter+': '+result.code);
             if (status===200) assert.equal(JSON.parse(result.body).allowed,allowed,'access '+letter);
         }
-        console.log('Public, private, cancelled, login-required, expired and external event policies OK');
+        console.log('Public, private, cancelled, login-required, overtime and external event policies OK');
         // Next may already have sent the layout when redirect() resolves. In that case
         // the redirect travels in the streamed document instead of an HTTP header.
         const entry=await call('/meet/new','kamooni.org');

@@ -3,7 +3,7 @@
 import React, { useState, useTransition } from "react";
 import { EventDisplay } from "@/models/models";
 import { eventEndDate } from "@/lib/event-dates";
-import { cn, haversineKm, getUserLocation } from "@/lib/utils";
+import { haversineKm, getUserLocation } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
@@ -22,7 +22,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { format } from "date-fns";
 import ImageCarousel from "@/components/ui/image-carousel";
-import { Calendar, Download, MapPin, Clock, X } from "lucide-react";
+import { Calendar, Download, MapPin, Clock, X, Video, Copy, Check } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { MapDisplay } from "@/components/map/map";
 import type { Circle, Media } from "@/models/models";
@@ -46,6 +46,7 @@ import OccurrenceInviteeList from "./occurrence-invitee-list";
 import AttendeesList from "./attendees-list";
 import RsvpDialog from "./rsvp-dialog";
 import EventTasksPanel from "./event-tasks-panel";
+import { externalMeetingUrl, getMeetingEventId } from "@/lib/event-meeting";
 import { googleCalendarUrl } from "@/lib/event-calendar";
 import { useEventJoin, useMeetingOrigin } from "./use-event-join";
 import { CommentSection } from "../feeds/CommentSection";
@@ -69,6 +70,7 @@ type Props = {
     circle?: Circle;
     circleHandle: string;
     event: EventDisplay;
+    signedIn?: boolean;
     guestAttendeeNames?: string[];
     canEdit?: boolean;
     canReview?: boolean;
@@ -83,6 +85,7 @@ export default function EventDetail({
     circle,
     circleHandle,
     event,
+    signedIn,
     guestAttendeeNames = [],
     canEdit,
     canReview,
@@ -163,9 +166,40 @@ export default function EventDetail({
     const now = new Date();
     const sameYear = start && start.getFullYear() === now.getFullYear();
     const fmt = sameYear ? "EEE, MMM d p" : "EEE, MMM d, yyyy p";
-    const startFmt = start ? format(start, fmt) : "";
-    const endFmt = end ? format(end, fmt) : "";
-    const occurrenceDateLabel = start ? format(start, "PPP") : "this date";
+    const calendarDate = (date: Date) =>
+        new Intl.DateTimeFormat("en-US", {
+            weekday: "short",
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+            timeZone: "UTC",
+        }).format(date);
+    const [zone, setZone] = useState("");
+    // Render a stable UTC time until the viewer's time zone is available.
+    const utcDateTime = (date: Date) => calendarDate(date) + " " + date.toISOString().slice(11, 16);
+    const startFmt = !start ? "" : event.allDay ? calendarDate(start) : zone ? format(start, fmt) : utcDateTime(start);
+    const endFmt = !end
+        ? ""
+        : event.allDay
+          ? start && +end === +start
+              ? ""
+              : calendarDate(end)
+          : zone
+            ? format(end, start && start.toDateString() === end.toDateString() ? "p" : fmt)
+            : utcDateTime(end);
+    React.useEffect(() => {
+        if (event.startAt && !event.allDay)
+            setZone(
+                new Intl.DateTimeFormat("en", { timeZoneName: "short" })
+                    .formatToParts(new Date(event.startAt))
+                    .find((part) => part.type === "timeZoneName")?.value ?? "Local time",
+            );
+    }, [event.startAt, event.allDay]);
+    const occurrenceDateLabel = start
+        ? event.allDay || !zone
+            ? calendarDate(start)
+            : format(start, "PPP")
+        : "this date";
 
     const images: Media[] =
         event.images && event.images.length > 0
@@ -223,121 +257,112 @@ export default function EventDetail({
         }
     };
 
+    const attending = event.userRsvpStatus === "going";
+    const [copied, setCopied] = useState("");
+    const heading = React.useRef<HTMLDivElement>(null);
+    React.useEffect(() => {
+        if (compact || (location.hash && location.hash !== "#event-rsvp")) return;
+        // A shared event should open on the invitation, below the host profile banner.
+        const frame = requestAnimationFrame(() =>
+            heading.current?.scrollIntoView({ block: "start", behavior: "instant" }),
+        );
+        return () => cancelAnimationFrame(frame);
+    }, [compact, calendarEventId]);
+    const invitePath = `/circles/${encodeURIComponent(circleHandle)}/events/${getMeetingEventId(event)}?respond=1#event-rsvp`;
+    const videoHref = joinState?.internal ? joinState.href : externalMeetingUrl(joinState?.href, false);
+    const open = event.stage === "open" && !isCancelled;
+    const copyLink = async (path: string, type: string) => {
+        const url = new URL(path, window.location.origin).href;
+        try {
+            await navigator.clipboard.writeText(url);
+            setCopied(type);
+            setTimeout(() => setCopied(""), 2000);
+        } catch {
+            window.prompt("Copy this link", url);
+        }
+    };
     const renderRsvpControls = () => {
-        if (hasInvitation) {
-            const { userRsvpStatus, userInvitationStatus } = event;
-            const selected =
-                userRsvpStatus === "going" || userRsvpStatus === "interested"
-                    ? userRsvpStatus
-                    : userRsvpStatus === "cancelled" || userInvitationStatus === "declined"
-                      ? "cancelled"
-                      : undefined;
-            const choices = [
-                ["going", "Attending", onGoing],
-                ["interested", "Interested", () => onRsvp("interested")],
-                ["cancelled", "Not interested", onCancelRsvp],
-            ] as const;
-            return choices.map(([status, label, onSelect]) => (
-                <Button
-                    key={status}
-                    type="button"
-                    size="sm"
-                    variant={selected === status ? "default" : "outline"}
-                    aria-pressed={selected === status}
-                    disabled={isPending}
-                    onClick={onSelect}
-                >
-                    {label}
+        if (!open) return null;
+        if (!(signedIn ?? Boolean(user?.did)))
+            return (
+                <Button asChild>
+                    <Link href={"/login?redirectTo=" + encodeURIComponent(invitePath)}>Sign in to RSVP</Link>
                 </Button>
-            ));
-        }
-
-        if (!isRecurringOccurrence) {
-            if (event.userRsvpStatus === "going") {
-                return (
-                    <>
-                        <Badge className="border-green-300 bg-green-100 text-green-800 hover:bg-green-100">
-                            Attending
-                        </Badge>
-                        <Button size="sm" variant="outline" disabled={isPending} onClick={() => onRsvp("interested")}>
-                            Interested
-                        </Button>
-                        <Button size="sm" variant="ghost" disabled={isPending} onClick={onCancelRsvp}>
-                            Not attending
-                        </Button>
-                    </>
-                );
-            }
-
-            if (event.userRsvpStatus === "interested") {
-                return (
-                    <>
-                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
-                            Interested
-                        </Badge>
-                        <Button size="sm" variant="outline" disabled={isPending} onClick={onGoing}>
-                            Attend
-                        </Button>
-                        <Button size="sm" variant="ghost" disabled={isPending} onClick={onCancelRsvp}>
-                            Not attending
-                        </Button>
-                    </>
-                );
-            }
-
-            return (
-                <>
-                    <Button size="sm" variant="outline" disabled={isPending} onClick={onGoing}>
-                        Attend
-                    </Button>
-                    <Button size="sm" variant="secondary" disabled={isPending} onClick={() => onRsvp("interested")}>
-                        Interested
-                    </Button>
-                </>
             );
-        }
-
-        if (event.userRsvpStatus === "going") {
-            return (
-                <>
-                    <Badge className="border-green-300 bg-green-100 text-green-800 hover:bg-green-100">Attending</Badge>
-                    <Button size="sm" variant="outline" disabled={isPending} onClick={() => onRsvp("interested")}>
-                        Interested
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={isPending} onClick={onCancelRsvp}>
-                        Not attending
-                    </Button>
-                </>
-            );
-        }
-
-        if (event.userRsvpStatus === "interested") {
-            return (
-                <>
-                    <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
-                        Interested
-                    </Badge>
-                    <Button size="sm" variant="outline" disabled={isPending} onClick={onGoing}>
-                        Attend
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={isPending} onClick={onCancelRsvp}>
-                        Not attending
-                    </Button>
-                </>
-            );
-        }
-
+        const interested = event.userRsvpStatus === "interested";
+        const declined =
+            event.userRsvpStatus === "cancelled" ||
+            (!attending &&
+                !interested &&
+                event.userRsvpStatus !== "waitlist" &&
+                event.userInvitationStatus === "declined");
         return (
             <>
-                <Button size="sm" variant="outline" disabled={isPending} onClick={onGoing}>
-                    Attend
+                <Button
+                    aria-pressed={attending}
+                    disabled={isPending || attending}
+                    onClick={onGoing}
+                    className={attending ? "bg-emerald-100 text-emerald-900 disabled:opacity-100" : ""}
+                >
+                    {attending ? (
+                        <>
+                            <Check className="mr-1 h-4 w-4" />
+                            Attending
+                        </>
+                    ) : (
+                        "I’ll attend"
+                    )}
                 </Button>
-                <Button size="sm" variant="secondary" disabled={isPending} onClick={() => onRsvp("interested")}>
+                <Button
+                    variant={interested ? "default" : "outline"}
+                    aria-pressed={interested}
+                    disabled={isPending}
+                    onClick={() => onRsvp("interested")}
+                >
                     Interested
                 </Button>
+                {(hasInvitation || attending || interested || declined || event.userRsvpStatus === "waitlist") && (
+                    <Button
+                        variant={declined ? "secondary" : "ghost"}
+                        aria-pressed={declined}
+                        disabled={isPending || declined}
+                        onClick={onCancelRsvp}
+                    >
+                        Not attending
+                    </Button>
+                )}
             </>
         );
     };
+    const videoEntry = open && videoHref && joinState && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button asChild className="grow bg-emerald-800 text-white hover:bg-emerald-900 sm:grow-0">
+                {joinState.internal ? (
+                    <Link href={videoHref} prefetch={false}>
+                        <Video className="mr-2 h-4 w-4" />
+                        {joinState.isEnabled ? "Join video meeting" : "Open video lobby"}
+                    </Link>
+                ) : (
+                    <a href={videoHref} target="_blank" rel="noopener noreferrer">
+                        <Video className="mr-2 h-4 w-4" />
+                        Open meeting link
+                    </a>
+                )}
+            </Button>
+            <Button
+                variant="outline"
+                aria-label="Copy video link"
+                title="Copy video link"
+                onClick={() => copyLink(videoHref, "video")}
+            >
+                {copied === "video" ? <Check size={16} /> : <Copy size={16} />}
+                <span className="ml-2 hidden sm:inline">{copied === "video" ? "Copied" : "Copy video link"}</span>
+            </Button>
+            {joinState.internal && !joinState.isEnabled && (
+                <span className="text-sm text-slate-600">{joinState.title}</span>
+            )}
+        </div>
+    );
 
     // Stage control handlers
     const onSubmitForReview = () => {
@@ -612,7 +637,8 @@ export default function EventDetail({
 
                 <div className="px-4">
                     <div className="rounded-md border bg-white/60 p-3">
-                        <div className="mb-2 text-xs text-muted-foreground">RSVP</div>
+                        {videoEntry}
+                        <div className="my-2 text-sm font-medium">Will you attend?</div>
                         {isRecurringOccurrence && !isOccurrenceCancelled && (
                             <Badge variant="outline" className="mb-2 border-sky-300 bg-sky-50 text-sky-800">
                                 For this meeting only
@@ -623,9 +649,7 @@ export default function EventDetail({
                         ) : (
                             <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
                         )}
-                        <div className="mt-2 text-xs text-muted-foreground">
-                            Attendees (going): {attendeeCount}
-                        </div>
+                        <div className="mt-2 text-xs text-muted-foreground">Attendees (going): {attendeeCount}</div>
                     </div>
                 </div>
 
@@ -672,10 +696,10 @@ export default function EventDetail({
     }
 
     return (
-        <div className="space-y-8">
+        <div className="space-y-5">
             {/* Cover image */}
             {event.images && event.images.length > 0 && (
-                <div className="relative h-64 w-full md:h-80">
+                <div className="relative h-32 w-full md:h-52">
                     <ImageCarousel
                         images={images}
                         options={{ loop: images.length > 1 }}
@@ -689,7 +713,7 @@ export default function EventDetail({
             )}
 
             {/* Header */}
-            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div ref={heading} id="event-rsvp" tabIndex={-1} className="flex min-w-0 scroll-mt-24 flex-col gap-3">
                 <div>
                     {/* Happening now / upcoming label */}
                     {!isCancelled && start && endsAt && now >= start && now <= endsAt && (
@@ -699,12 +723,13 @@ export default function EventDetail({
                         <div className="mb-1 text-sm font-medium text-blue-600">Upcoming</div>
                     )}
                     {isCancelled && <div className="mb-1 text-sm font-semibold text-red-700">Cancelled</div>}
-                    <h1 className="text-3xl font-bold tracking-tight">{event.title}</h1>
+                    <h1 className="break-words text-2xl font-bold tracking-tight md:text-3xl">{event.title}</h1>
                     <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                         {startFmt && (
                             <span className="inline-flex items-center gap-1">
                                 <Clock className="h-4 w-4" />
                                 {endFmt ? `${startFmt} — ${endFmt}` : startFmt}
+                                {event.allDay ? " · All day" : " " + (zone || "UTC")}
                             </span>
                         )}
                         {(locationText || event.isVirtual || event.isHybrid) &&
@@ -741,19 +766,74 @@ export default function EventDetail({
                             ))}
                     </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                    <Button asChild variant="outline">
-                        <a href={googleCalendarUrl(event, meetingOrigin)} target="_blank" rel="noreferrer">
-                            Add to Google Calendar
-                        </a>
-                    </Button>
-                    {calendarDownloadUrl && (
-                        <Button asChild variant="outline">
-                            <a href={calendarDownloadUrl} download>
-                                Download calendar file (.ics)
+                {open && (
+                    <section className="space-y-4 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4">
+                        {videoEntry}
+                        <div>
+                            <h2 className="mb-2 text-base font-semibold">
+                                {attending
+                                    ? "You’re on the list"
+                                    : event.userRsvpStatus === "waitlist"
+                                      ? "You’re on the waitlist"
+                                      : isRecurringOccurrence
+                                        ? "Will you attend this meeting?"
+                                        : event.recurrence
+                                          ? "Will you attend this series?"
+                                          : "Will you attend?"}
+                            </h2>
+                            <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
+                            <p className="mt-2 text-sm text-slate-600">
+                                {attendeeCount} attending{isRecurringOccurrence ? " · This date only" : ""}
+                                {!event.allDay && start && start > now && (event.isVirtual || event.isHybrid) && (
+                                    <>
+                                        {" "}
+                                        ·{" "}
+                                        {attending
+                                            ? "We’ll send a reminder to your verified email 10 minutes before the meeting."
+                                            : "Choose “I’ll attend” for a 10-minute reminder by email."}
+                                    </>
+                                )}
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-emerald-100 pt-3 text-sm font-medium text-emerald-900">
+                            <button
+                                type="button"
+                                className="inline-flex items-center gap-1.5 hover:underline"
+                                onClick={() => copyLink(invitePath, "invite")}
+                            >
+                                {copied === "invite" ? <Check size={16} /> : <Copy size={16} />}
+                                {copied === "invite" ? "Invite link copied" : "Copy invite link"}
+                            </button>
+                            <a
+                                className="inline-flex items-center gap-1.5 hover:underline"
+                                href={googleCalendarUrl(event, meetingOrigin)}
+                                target="_blank"
+                                rel="noreferrer"
+                            >
+                                <Calendar size={16} /> Add to Google Calendar
                             </a>
-                        </Button>
-                    )}
+                            {calendarDownloadUrl && (
+                                <a
+                                    className="inline-flex items-center gap-1.5 hover:underline"
+                                    href={calendarDownloadUrl}
+                                    download
+                                >
+                                    <Download size={16} /> Download calendar file (.ics)
+                                </a>
+                            )}
+                        </div>
+                        {canInvite && (
+                            <p className="text-xs text-slate-600">
+                                {event.visibility === "private"
+                                    ? "Invite people first. A link alone doesn’t grant access."
+                                    : event.allowMeetingGuests && joinState?.internal
+                                      ? "Share the invite link for RSVPs. Guests can use the video link without an account if the circle is public."
+                                      : "Share the invite link so people can sign in and RSVP."}
+                            </p>
+                        )}
+                    </section>
+                )}
+                <div className="flex flex-wrap gap-2">
                     {canEdit && (event.stage === "draft" || event.stage === "open") && (
                         <Button
                             variant="outline"
@@ -784,53 +864,55 @@ export default function EventDetail({
                 </div>
             </div>
 
-            {/* Stage controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white/70 p-4 shadow-sm">
-                <div className="text-sm text-muted-foreground">
-                    Series status: <span className="font-medium capitalize">{event.stage}</span>
-                    {isOccurrenceCancelled && (
-                        <span className="ml-3 font-medium text-red-700">Occurrence: Cancelled</span>
-                    )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                    {event.stage === "draft" && (isAuthor || canReview) && (
-                        <Button disabled={isPending} variant="secondary" onClick={onSubmitForReview}>
-                            Submit for review
-                        </Button>
-                    )}
-                    {(event.stage === "draft" || event.stage === "review") && canReview && (
-                        <Button disabled={isPending} onClick={onOpenNow}>
-                            Publish event
-                        </Button>
-                    )}
-                    {(event.stage === "review" || event.stage === "open" || event.stage === "cancelled") &&
-                        (isAuthor || canModerate) && (
-                            <Button disabled={isPending} variant="outline" onClick={onRevertToDraft}>
-                                Revert to draft
+            {(canEdit || canReview || canModerate || isAuthor || isCancelled || isEventHidden) && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white/70 p-4 shadow-sm">
+                    <div className="text-sm text-muted-foreground">
+                        {event.recurrence ? "Series status" : "Status"}{" "}
+                        <span className="font-medium capitalize">{event.stage}</span>
+                        {isOccurrenceCancelled && (
+                            <span className="ml-3 font-medium text-red-700">Occurrence: Cancelled</span>
+                        )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        {event.stage === "draft" && (isAuthor || canReview) && (
+                            <Button disabled={isPending} variant="secondary" onClick={onSubmitForReview}>
+                                Submit for review
                             </Button>
                         )}
-                    {event.stage === "open" && (canReview || canModerate) && (
-                        <Button
-                            disabled={isPending}
-                            variant="outline"
-                            onClick={() => setCancelEventOpen(true)}
-                            className="border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200 hover:text-amber-950 focus-visible:ring-amber-500 disabled:border-amber-300 disabled:bg-amber-50 disabled:text-amber-900"
-                        >
-                            {event.recurrence ? "Cancel series" : "Cancel event"}
-                        </Button>
-                    )}
-                    {canDeleteEvent && (
-                        <Button disabled={isPending} variant="destructive" onClick={() => setDeleteEventOpen(true)}>
-                            {event.recurrence ? "Delete series" : "Delete event"}
-                        </Button>
-                    )}
-                    {(isSeriesCancelled || isEventHidden) && (
-                        <Button variant="outline" disabled={hideUpdating} onClick={onToggleHidden}>
-                            {hideUpdating ? "Updating…" : isEventHidden ? "Show again" : "Hide"}
-                        </Button>
-                    )}
+                        {(event.stage === "draft" || event.stage === "review") && canReview && (
+                            <Button disabled={isPending} onClick={onOpenNow}>
+                                Publish event
+                            </Button>
+                        )}
+                        {(event.stage === "review" || event.stage === "open" || event.stage === "cancelled") &&
+                            (isAuthor || canModerate) && (
+                                <Button disabled={isPending} variant="outline" onClick={onRevertToDraft}>
+                                    Revert to draft
+                                </Button>
+                            )}
+                        {event.stage === "open" && (canReview || canModerate) && (
+                            <Button
+                                disabled={isPending}
+                                variant="outline"
+                                onClick={() => setCancelEventOpen(true)}
+                                className="border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200 hover:text-amber-950 focus-visible:ring-amber-500 disabled:border-amber-300 disabled:bg-amber-50 disabled:text-amber-900"
+                            >
+                                {event.recurrence ? "Cancel series" : "Cancel event"}
+                            </Button>
+                        )}
+                        {canDeleteEvent && (
+                            <Button disabled={isPending} variant="destructive" onClick={() => setDeleteEventOpen(true)}>
+                                {event.recurrence ? "Delete series" : "Delete event"}
+                            </Button>
+                        )}
+                        {(isSeriesCancelled || isEventHidden) && (
+                            <Button variant="outline" disabled={hideUpdating} onClick={onToggleHidden}>
+                                {hideUpdating ? "Updating…" : isEventHidden ? "Show again" : "Hide"}
+                            </Button>
+                        )}
+                    </div>
                 </div>
-            </div>
+            )}
 
             <div className="grid gap-6 md:grid-cols-3">
                 <div className="space-y-6 md:col-span-2">
@@ -839,7 +921,7 @@ export default function EventDetail({
                         <div className="text-base font-semibold">
                             {startFmt}
                             {endFmt ? ` — ${endFmt}` : ""}
-                            {event.allDay ? " (All day)" : ""}
+                            {event.allDay ? " (All day)" : " " + (zone || "UTC")}
                         </div>
                     </div>
 
@@ -847,53 +929,22 @@ export default function EventDetail({
                         <div className="mb-1 text-sm font-medium text-muted-foreground">Where</div>
                         <div className="text-base font-semibold">
                             {event.isVirtual || joinState ? (
-                                <div className="flex flex-col gap-2">
-                                    {joinState?.internal && joinState.isEnabled && joinState.href ? (
-                                        <Button asChild className="w-fit bg-green-600 text-white hover:bg-green-700">
-                                            <Link href={joinState.href} prefetch={false}>{joinState.label}</Link>
-                                        </Button>
-                                    ) : joinState ? (
-                                        <span className="w-fit" title={joinState.title}>
-                                            <Button
-                                                type="button"
-                                                variant={joinState.isEnabled ? "default" : "outline"}
-                                                disabled={!joinState.isEnabled}
-                                                className={cn(
-                                                    joinState.isEnabled && "bg-green-600 text-white hover:bg-green-700",
-                                                    !joinState.isEnabled &&
-                                                        !joinState.isMissingLink &&
-                                                        "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-100 disabled:border-slate-300 disabled:bg-slate-100 disabled:text-slate-700 disabled:opacity-100",
-                                                    joinState.isMissingLink &&
-                                                        "border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-100 disabled:border-amber-300 disabled:bg-amber-100 disabled:text-amber-900 disabled:opacity-100",
-                                                )}
-                                                onClick={() => {
-                                                    if (joinState.isEnabled && joinState.href) {
-                                                        window.open(joinState.href, "_blank", "noopener,noreferrer");
-                                                    }
-                                                }}
-                                            >
-                                                {joinState.label}
-                                            </Button>
-                                        </span>
-                                    ) : null}
-                                    {joinState?.internal ? (
-                                        <div className="text-sm font-normal text-muted-foreground">
-                                            {joinState.title}
-                                            {event.isHybrid && locationText ? " · " + locationText : ""}
-                                        </div>
-                                    ) : event.virtualUrl ? (
+                                <div className="space-y-1">
+                                    {event.isHybrid && locationText && <p>{locationText}</p>}
+                                    {open && videoHref ? (
                                         <a
-                                            className="break-all text-blue-600 underline"
-                                            href={event.virtualUrl}
-                                            target="_blank"
+                                            className="break-all text-sm font-normal text-emerald-800 underline"
+                                            href={videoHref}
+                                            target={joinState?.internal ? undefined : "_blank"}
                                             rel="noreferrer"
                                         >
-                                            {event.virtualUrl}
+                                            {joinState?.internal ? meetingOrigin : ""}
+                                            {videoHref}
                                         </a>
+                                    ) : isCancelled ? (
+                                        "Cancelled"
                                     ) : (
-                                        <div className="text-sm font-normal text-muted-foreground">
-                                            Join link not added yet.
-                                        </div>
+                                        "Join link not added yet."
                                     )}
                                 </div>
                             ) : event.location ? (
@@ -927,28 +978,6 @@ export default function EventDetail({
                 </div>
 
                 <div className="space-y-4">
-                    <div
-                        id="event-rsvp"
-                        tabIndex={-1}
-                        className="scroll-mt-24 rounded-lg border bg-white/70 p-5 shadow-sm"
-                    >
-                        <div className="mb-2 text-sm font-medium text-muted-foreground">RSVP</div>
-                        {isRecurringOccurrence && !isOccurrenceCancelled && (
-                            <Badge variant="outline" className="mb-3 border-sky-300 bg-sky-50 text-sky-800">
-                                For this meeting only
-                            </Badge>
-                        )}
-                        {isOccurrenceCancelled ? (
-                            <div className="text-sm font-medium text-red-700">
-                                RSVP changes are unavailable because this occurrence is cancelled.
-                            </div>
-                        ) : (
-                            <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
-                        )}
-                        <div className="mt-3 text-sm text-muted-foreground">
-                            Attendees (going): {attendeeCount}
-                        </div>
-                    </div>
                     <AttendeesList
                         circleHandle={circleHandle}
                         eventId={isRecurringOccurrence ? undefined : eventId}

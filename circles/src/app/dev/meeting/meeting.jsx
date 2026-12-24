@@ -9,6 +9,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useAtom, useAtomValue } from "jotai";
 import { userAtom } from "@/lib/data/atoms";
 import { pendingMeetingAction } from "@/components/modules/events/meeting-invitations";
+import HostTools from "./host-tools";
 import CallPanel, { EventSummary, GuestNudge } from "./call-panel";
 import { UsersRound, PanelRightClose, Maximize2 } from "lucide-react";
 import { contentPreviewAtom } from "@/lib/data/atoms";
@@ -32,6 +33,9 @@ import {
     UserRound,
     AudioLines,
     LayoutGrid,
+    MonitorUp,
+    MonitorOff,
+    Maximize,
 } from "lucide-react";
 import "./meeting.css";
 
@@ -43,7 +47,7 @@ function site(person) {
     if (person.attributes.profileHandle) {
         if (!person.attributes.meetingPoint) return null;
         const { lng, lat, source } = JSON.parse(person.attributes.meetingPoint);
-        return { lng, lat, name: source === "profile" ? "Offentlig profilplats" : "Vald mötespunkt" };
+        return { lng, lat, name: source === "profile" ? "Public profile location" : "Selected meeting location" };
     }
     return isHost(person) ? { name: "Solgläntan", lng: -62, lat: 36 } : { name: "Månbukten", lng: 16, lat: 12 };
 }
@@ -74,22 +78,24 @@ function Portrait({ person, small = false }) {
 
 function Participant({ person, focus, inspect, minimized }) {
     const mic = person.getTrackPublication("microphone");
+    const sound = person.getTrackPublication("screen_share_audio");
     const speaking = person.isSpeaking && person.isMicrophoneEnabled;
     return (
         <article hidden={minimized} className={"tile" + (speaking ? " speaking" : "")}>
             <Portrait person={person} />
             {!person.isLocal && mic?.track && <Media track={mic.track} />}
+            {!person.isLocal && sound?.track && <Media track={sound.track} />}
             {inspect && (
-                <button className="inspect-tile" aria-label={"Visa profil för " + person.name} onClick={inspect} />
+                <button className="inspect-tile" aria-label={"View profile for " + person.name} onClick={inspect} />
             )}
             <span className="badge">
                 {speaking ? <AudioLines /> : person.isMicrophoneEnabled ? <Mic /> : <MicOff />}
                 {person.name}
-                {person.isLocal ? " (du)" : ""}
-                {isHost(person) ? " · Värd" : ""}
+                {person.isLocal ? " (you)" : ""}
+                {isHost(person) ? " · Host" : ""}
             </span>
             {focus && (
-                <button className="locate-person" aria-label={"Centrera på " + person.name} onClick={focus}>
+                <button className="locate-person" aria-label={"Center on " + person.name} onClick={focus}>
                     <MapPin />
                 </button>
             )}
@@ -111,14 +117,14 @@ function meetingPin(person) {
                 _id: "local-meeting-" + person.identity,
                 ...avatar(person.name, person.attributes.profilePicture),
                 handle,
-                mission: isHost(person) ? "Värd i kartmötet" : "Deltagare i kartmötet",
-                description: handle ? undefined : "Gästprofil med en fiktiv mötesort. Ingen verklig plats delas.",
+                mission: isHost(person) ? "Meeting host" : "Meeting participant",
+                description: handle ? undefined : "Guest profile with a fictional location.",
                 location: { city: place.name, lngLat: { lng: place.lng, lat: place.lat } },
                 images: handle
                     ? undefined
                     : [
                           {
-                              name: "Testprofil",
+                              name: "Test profile",
                               type: "image/webp",
                               fileInfo: {
                                   url: "/images/default-heroes/kamooni-hero-0" + (isHost(person) ? 1 : 2) + ".webp",
@@ -156,8 +162,11 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
     const [ready, setReady] = useState(false);
     const [session, setSession] = useState(null);
     const search = useSearchParams();
-    const requested = apiPath ? remoteId ?? "" :
-        siteMode && !compact && search.has("event") ? search.get("event") || "invalid" : "";
+    const requested = apiPath
+        ? (remoteId ?? "")
+        : siteMode && !compact && search.has("event")
+          ? search.get("event") || "invalid"
+          : "";
     const eventId = session?.eventId ?? requested;
     const meetingHref = eventId ? eventMeetingPath(eventId, origin) || "/dev/meeting?event=invalid" : "/dev/meeting";
     const [snapshot, setSnapshot] = useState(null);
@@ -191,6 +200,14 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
     const people = room
         ? [...(watching ? [] : [me]), ...room.remoteParticipants.values()].filter((p) => !p.permissions?.hidden)
         : [];
+    const presenters = people.filter((p) => p.getTrackPublication("screen_share")?.track);
+    const leader = people.find(isHost);
+    const recording = leader?.attributes.recording === "on" || status?.recording;
+    const transcribing = leader?.attributes.transcribing === "on" || status?.transcribing;
+    const presenting = presenters.length > 0;
+    useEffect(() => {
+        if (presenting) setMapView(false);
+    }, [presenting]);
     // Keep every audio element mounted. Only the visible tile changes in the dock.
     const featured = compact
         ? (people.find((p) => p === room?.activeSpeakers[0] && !p.isLocal) ??
@@ -207,7 +224,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
               ...site(person),
               node: (
                   <button
-                      aria-label={"Visa profil för " + person.name}
+                      aria-label={"View profile for " + person.name}
                       onClick={() => setProfile(person.identity)}
                       className={"map-person" + (person.isSpeaking && person.isMicrophoneEnabled ? " talking" : "")}
                   >
@@ -224,9 +241,9 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
         lng: -22,
         lat: 24,
         node: (
-            <button className="meeting-entry" aria-label="Öppna kartmötet" onClick={() => setDiscover(true)}>
+            <button className="meeting-entry" aria-label="Open map meeting" onClick={() => setDiscover(true)}>
                 <Video size={24} />
-                <span>Kartmöte pågår</span>
+                <span>Map meeting in progress</span>
             </button>
         ),
     };
@@ -258,7 +275,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
             _id: "local-meeting-" + person.identity,
             ...avatar(person.name, person.attributes.profilePicture),
             handle: person.attributes.profileHandle,
-            mission: isHost(person) ? "Värd" : "Deltagare",
+            mission: isHost(person) ? "Host" : "Participant",
         };
         setPanel({ type: "user", content });
     }
@@ -286,7 +303,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
             if (!response.ok && response.status !== 404) throw Error("Meeting unavailable");
             setSnapshot({ id: eventId, status: { ...(await response.json()), denied: response.status === 404 } });
         } catch {
-            setSnapshot({ id: eventId, status: { error: "Mötestjänsten svarar inte. Försöker igen…" } });
+            setSnapshot({ id: eventId, status: { error: "Meeting service unavailable. Retrying…" } });
         }
     }, [apiPath, eventId, session]);
     useEffect(() => {
@@ -368,7 +385,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                         clear();
                         setMapView(hasMap);
                         refresh();
-                        setError("Anslutningen till mötet avslutades.");
+                        setError("The meeting connection ended.");
                     },
                 );
                 try {
@@ -387,6 +404,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                     await api.connect(next, id);
                     if (current.current === next) {
                         setPanelVisible(!window.matchMedia("(max-width: 767px)").matches);
+                        if (eventId) setMapView(false);
                         setSession({ room: next, role, control, eventId });
                     }
                 } catch (err) {
@@ -436,19 +454,19 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
     return (
         <section
             className={"map-call" + (siteMode ? " site-call" : "") + (compact ? " call-dock" : "")}
-            aria-label="Kartmöte"
+            aria-label="Map meeting"
         >
             <Script
                 src={apiPath + "/meeting.js"}
                 onReady={() => setReady(true)}
-                onError={() => setError("Kunde inte läsa in mötestjänsten.")}
+                onError={() => setError("Could not load the meeting service.")}
             />
             {!siteMode && (
                 <GlobalNav>
-                    <nav aria-label="Mötesvy">
+                    <nav aria-label="Meeting view">
                         <button aria-pressed={mapView || !room} onClick={() => setMapView(true)}>
                             <Globe />
-                            {room ? "Karta" : "Utforska"}
+                            {room ? "Map" : "Explore"}
                         </button>
                         <button disabled={!room} aria-pressed={!mapView} onClick={() => setMapView(false)}>
                             <LayoutGrid />
@@ -465,8 +483,8 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                         : "")
                 }
             >
-                {!compact && hasMap && (
-                    <section aria-label="Kamoonis karta" className="call-map" hidden={!mapView && !!room}>
+                {!compact && hasMap && (room || !eventId) && (
+                    <section aria-label="Kamooni map" className="call-map" hidden={!mapView && !!room}>
                         {mapboxKey ? (
                             <MapDisplay
                                 mapboxKey={mapboxKey}
@@ -475,25 +493,31 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                 onMeetingPoint={placement?.picking ? (point) => setPlacement({ point }) : undefined}
                             />
                         ) : (
-                            <p>Publik Mapbox-nyckel saknas.</p>
+                            <p>Missing public Mapbox key.</p>
                         )}
                         {placement?.picking && (
                             <div className="pick-banner">
-                                <span>Klicka på globen för att välja en mötespunkt</span>
+                                <span>Select a meeting point on the globe</span>
                                 <Button variant="outline" onClick={() => setPlacement(null)}>
-                                    Avbryt
+                                    Cancel
                                 </Button>
                             </div>
                         )}
                     </section>
                 )}
-                <section key="session" className={"call-sidebar" + (!mapView && room && !compact ? " wide" : "") +
-                    (!hasMap && !room ? " video-lobby" : "")}>
+                <section
+                    key="session"
+                    className={
+                        "call-sidebar" +
+                        (!mapView && room && !compact ? " wide" : "") +
+                        ((eventId || !hasMap) && !room ? " video-lobby" : "")
+                    }
+                >
                     {full && hasMap && (
                         <div className="view-switch">
                             <button aria-pressed={!compact && mapView} onClick={() => showView(true)}>
                                 <Globe />
-                                Karta
+                                Map
                             </button>
                             <button aria-pressed={!compact && !mapView} onClick={() => showView(false)}>
                                 <LayoutGrid />
@@ -504,12 +528,18 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                     {!compact && (
                         <div className="call-heading">
                             <div>
-                                <small>{status?.active ? "Möte pågår" : apiPath ? "Kamooni-video" : "Lokalt test"}</small>
-                                <h1>{eventId ? (event?.title ?? "Eventmöte") : "Kartmöte"}</h1>
+                                <small>
+                                    {status?.active
+                                        ? "Meeting in progress"
+                                        : eventId
+                                          ? "Kamooni video"
+                                          : "Local preview"}
+                                </small>
+                                <h1>{eventId ? (event?.title ?? "Video meeting") : "Map meeting"}</h1>
                             </div>
                             <Button
                                 variant="outline"
-                                aria-label="Kopiera länk"
+                                aria-label="Copy link"
                                 onClick={() =>
                                     run(async () => {
                                         await navigator.clipboard.writeText((origin ?? location.origin) + meetingHref);
@@ -519,24 +549,32 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                 }
                             >
                                 {copied ? <Check /> : <Copy />}
-                                {copied ? "Kopierad" : "Kopiera länk"}
+                                {copied ? "Copied" : "Copy link"}
                             </Button>
+                        </div>
+                    )}
+                    {(recording || transcribing) && (
+                        <div className="capture-notice" role="status">
+                            {[recording && "Recording", transcribing && "Transcribing"].filter(Boolean).join(" · ")}
                         </div>
                     )}
                     {!room && event && <EventSummary event={event} />}
                     {event && !compact && (
-                        <Link
-                            className="back-event"
-                            href={event.guest ? "/login?redirectTo=" + encodeURIComponent(event.href) : event.href}
-                        >
-                            {event.guest ? "Eventdetaljer efter inloggning" : "← Till eventet"}
+                        <Link className="back-event" href={room ? event.href : event.href + "?respond=1#event-rsvp"}>
+                            {room
+                                ? "← Event details"
+                                : event.guest
+                                  ? "Sign in to RSVP"
+                                  : event.attending
+                                    ? "✓ Attending · View event"
+                                    : "RSVP & add to calendar"}
                         </Link>
                     )}
                     {full && (
                         <button
                             className="panel-toggle"
                             aria-pressed={panelShown}
-                            aria-label={panelShown ? "Dölj sidopanel" : "Visa sidopanel"}
+                            aria-label={panelShown ? "Hide panel" : "Show panel"}
                             onClick={() => {
                                 setPanel(undefined);
                                 setPanelVisible(!panelShown);
@@ -547,21 +585,21 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                     )}
                     {differentRoom && (
                         <div className="meeting-notice" role="status">
-                            Du är kvar i ditt pågående samtal. Lämna det först om du vill byta rum.{" "}
-                            <Link href={meetingHref}>Tillbaka till samtalet</Link>
+                            Leave your current call before switching rooms.{" "}
+                            <Link href={meetingHref}>Return to call</Link>
                         </div>
                     )}
                     {!room && eventId && !status ? (
-                        <p role="status">Hämtar mötet…</p>
+                        <p role="status">Loading meeting…</p>
                     ) : !room && blocked ? (
                         <div className="meeting-notice" role="status">
-                            {event?.reason || status?.error || "Eventet är inte tillgängligt."}
+                            {event?.reason || status?.error || "This event is unavailable."}
                             {(status?.denied || (event?.guest && !event.guestsAllowed)) && (
                                 <Link
                                     className="mt-2 block"
                                     href={"/login?redirectTo=" + encodeURIComponent(meetingHref)}
                                 >
-                                    Logga in och återgå till mötet
+                                    Sign in to join
                                 </Link>
                             )}
                         </div>
@@ -569,15 +607,15 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                         <>
                             <p>
                                 {status?.active
-                                    ? "Välj hur du vill vara med."
+                                    ? "Choose how to join."
                                     : event?.guest
-                                      ? "Väntar på att värden startar mötet."
-                                      : "Starta mötet när du är redo."}
+                                      ? "The host has not started the call yet."
+                                      : "Start the call when you’re ready."}
                             </p>
                             {!eventId && (
                                 <div className="test-place">
                                     <MapPin />
-                                    Ljusudden · Fiktiv mötesplats
+                                    Lighthouse Point · Fictional meeting location
                                 </div>
                             )}
                             <Button
@@ -585,29 +623,51 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                 onClick={() => previewRole(status.active ? "join" : "host")}
                             >
                                 <UserRound />
-                                {status?.active ? "Delta" : event?.guest ? "Väntar på värden" : "Var värd"}
+                                {status?.active ? "Join meeting" : event?.guest ? "Waiting for host" : "Start meeting"}
                             </Button>
                             <Button
                                 variant="outline"
                                 disabled={!ready || busy || !status?.enabled}
                                 onClick={() => join("watch")}
                             >
-                                <Eye /> Titta anonymt
+                                <Eye /> Watch anonymously
                             </Button>
                             <p>
                                 {status?.active && !status.enabled
-                                    ? "Värden har stängt av anonym visning."
-                                    : "Som tittare delar du ingen profil, bild, mikrofon eller markör."}
+                                    ? "The host has disabled anonymous viewing."
+                                    : "Anonymous viewers share no profile, camera, microphone or map location."}
                             </p>
                             {siteMode && guest && <GuestNudge href={meetingHref} />}
                             {siteMode && !eventId && (
                                 <Link prefetch={false} className="back-event" href="/dev/meeting/events">
-                                    Planera ett event
+                                    Plan an event
                                 </Link>
                             )}
                         </>
                     ) : (
                         <>
+                            {full && presenting && !mapView && (
+                                <div className="screen-stage">
+                                    {presenters.map((person) => (
+                                        <section key={person.identity} aria-label={person.name + " is sharing"}>
+                                            <Media track={person.getTrackPublication("screen_share").track} />
+                                            <span>
+                                                {person.isLocal ? "You are sharing" : person.name + " is sharing"}
+                                            </span>
+                                            {document.fullscreenEnabled && (
+                                                <button
+                                                    aria-label="Full screen"
+                                                    onClick={(event) =>
+                                                        run(() => event.currentTarget.parentElement.requestFullscreen())
+                                                    }
+                                                >
+                                                    <Maximize />
+                                                </button>
+                                            )}
+                                        </section>
+                                    ))}
+                                </div>
+                            )}
                             <div className="participants" data-count={Math.min(people.length, 5)}>
                                 {people.map((person) => (
                                     <Participant
@@ -630,12 +690,12 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                     <button
                                         className="restore-call"
                                         type="button"
-                                        aria-label="Tillbaka till mötet"
-                                        title="Tillbaka till mötet"
+                                        aria-label="Back to meeting"
+                                        title="Back to meeting"
                                         onClick={() => showView(mapView)}
                                     >
                                         <span>
-                                            <Maximize2 /> Till mötet
+                                            <Maximize2 /> Return to meeting
                                         </span>
                                     </button>
                                 )}
@@ -653,11 +713,11 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                     <div className="actions watcher">
                                         <span>
                                             <Eye />
-                                            {compact ? "Anonym" : "Du tittar anonymt"}
+                                            {compact ? "Anonymous" : "Watching anonymously"}
                                         </span>
                                         {!compact && (
                                             <Button disabled={busy} onClick={() => previewRole("join")}>
-                                                Delta
+                                                Join meeting
                                             </Button>
                                         )}
                                     </div>
@@ -668,29 +728,54 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                                 variant="outline"
                                                 disabled={busy}
                                                 aria-pressed={me.isMicrophoneEnabled}
-                                                aria-label={me.isMicrophoneEnabled ? "Mikrofon på" : "Mikrofon av"}
-                                                title={
-                                                    me.isMicrophoneEnabled ? "Stäng av mikrofonen" : "Slå på mikrofonen"
-                                                }
+                                                aria-label={me.isMicrophoneEnabled ? "Mic on" : "Mic off"}
+                                                title={me.isMicrophoneEnabled ? "Mute microphone" : "Unmute microphone"}
                                                 onClick={() =>
                                                     run(() => me.setMicrophoneEnabled(!me.isMicrophoneEnabled))
                                                 }
                                             >
                                                 {me.isMicrophoneEnabled ? <Mic /> : <MicOff />}
-                                                {!compact && (me.isMicrophoneEnabled ? "Mikrofon på" : "Mikrofon av")}
+                                                {!compact && (me.isMicrophoneEnabled ? "Mic on" : "Mic off")}
                                             </Button>
                                             <Button
                                                 variant="outline"
                                                 disabled={busy}
                                                 aria-pressed={me.isCameraEnabled}
-                                                aria-label={me.isCameraEnabled ? "Kamera på" : "Kamera av"}
-                                                title={me.isCameraEnabled ? "Stäng av kameran" : "Slå på kameran"}
+                                                aria-label={me.isCameraEnabled ? "Camera on" : "Camera off"}
+                                                title={me.isCameraEnabled ? "Turn off camera" : "Turn on camera"}
                                                 onClick={() => run(() => me.setCameraEnabled(!me.isCameraEnabled))}
                                             >
                                                 {me.isCameraEnabled ? <Video /> : <VideoOff />}
-                                                {!compact && (me.isCameraEnabled ? "Kamera på" : "Kamera av")}
+                                                {!compact && (me.isCameraEnabled ? "Camera on" : "Camera off")}
                                             </Button>
                                         </div>
+                                        {eventId && !compact && navigator.mediaDevices?.getDisplayMedia && (
+                                            <Button
+                                                variant="outline"
+                                                aria-pressed={me.isScreenShareEnabled}
+                                                aria-label={me.isScreenShareEnabled ? "Stop sharing" : "Share screen"}
+                                                disabled={busy}
+                                                title={me.isScreenShareEnabled ? "Stop sharing" : "Share screen"}
+                                                onClick={() =>
+                                                    run(async () => {
+                                                        try {
+                                                            await me.setScreenShareEnabled(!me.isScreenShareEnabled, {
+                                                                audio: true,
+                                                            });
+                                                        } catch (error) {
+                                                            if (error.name !== "NotAllowedError")
+                                                                throw Error(
+                                                                    "Screen sharing failed. Try another tab or window.",
+                                                                );
+                                                        }
+                                                    })
+                                                }
+                                            >
+                                                {me.isScreenShareEnabled ? <MonitorOff /> : <MonitorUp />}
+                                                {me.isScreenShareEnabled ? "Stop sharing" : "Share screen"}
+                                            </Button>
+                                        )}
+                                        {host && eventId && <HostTools {...{ session, compact, apiPath, refresh }} />}
                                         {!compact && hasMap && (
                                             <>
                                                 <Button
@@ -698,34 +783,36 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                                     variant="outline"
                                                     disabled={busy}
                                                     aria-pressed={pinned}
+                                                    aria-label={pinned ? "Hide from map" : "Show on map"}
+                                                    title={pinned ? "Hide from map" : "Show on map"}
                                                     onClick={togglePin}
                                                 >
                                                     {pinned ? <MapPinOff /> : <MapPin />}
-                                                    {pinned ? "Dölj mig på kartan" : "Visa mig på kartan"}
+                                                    {pinned ? "Hide from map" : "Show on map"}
                                                 </Button>
                                                 <p hidden={full}>
                                                     {me.attributes.profileHandle
                                                         ? pinned
                                                             ? site(me)?.name
-                                                            : "Du väljer själv vilken punkt som delas"
-                                                        : "Fiktiv testort · " + site(me).name}
+                                                            : "Choose which location to share"
+                                                        : "Fictional test location · " + site(me).name}
                                                 </p>
                                             </>
                                         )}
                                     </>
                                 )}
                                 {!room.canPlaybackAudio && (
-                                    <Button onClick={() => run(() => room.startAudio())}>Spela upp ljud</Button>
+                                    <Button onClick={() => run(() => room.startAudio())}>Play audio</Button>
                                 )}
                                 <div className="actions">
                                     {!compact && (
                                         <span>
                                             <Eye />
-                                            {status?.range ?? "Färre än 5 anonyma tittare"}
+                                            {status?.range ?? "Fewer than 5 anonymous viewers"}
                                         </span>
                                     )}
                                     <Button className="hangup" disabled={busy} onClick={() => run(leave)}>
-                                        <PhoneOff /> Lämna
+                                        <PhoneOff /> Leave
                                     </Button>
                                 </div>
                             </div>
@@ -737,7 +824,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                                     disabled={!status || busy}
                                     onClick={() => change(status.enabled ? "close" : "open")}
                                 >
-                                    Anonym visning {status?.enabled ? "på" : "av"}
+                                    Anonymous viewing {status?.enabled ? "on" : "off"}
                                     <b />
                                 </Button>
                             )}
@@ -753,47 +840,48 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                 }}
             >
                 <DialogContent>
-                    <DialogTitle>{placement?.point ? "Dela den valda punkten?" : "Välj plats i mötet"}</DialogTitle>
+                    <DialogTitle>{placement?.point ? "Share this location?" : "Choose a meeting location"}</DialogTitle>
                     <DialogDescription>
                         {placement?.point
-                            ? "Mötespunkt (" +
+                            ? "Meeting point (" +
                               placement.point.lat.toFixed(2) +
                               ", " +
                               placement.point.lng.toFixed(2) +
                               "). "
                             : placement?.available
-                              ? "Du kan använda din offentliga profilplats eller välja en annan punkt. "
-                              : "Din profil saknar offentliga koordinater. Välj en punkt på globen för just det här mötet. "}
-                        Punkten visas för alla i mötet, även anonyma tittare. Din sparade profil ändras inte.
+                              ? "Use your public profile location or select another point. "
+                              : "Choose a point on the globe for this meeting. "}
+                        Everyone in the meeting can see this location, including anonymous viewers. Your profile stays
+                        unchanged.
                     </DialogDescription>
                     {placement?.available && (
-                        <Button onClick={() => change("pin", "profile")}>Dela min offentliga profilplats</Button>
+                        <Button onClick={() => change("pin", "profile")}>Share my public profile location</Button>
                     )}
                     {placement?.point && (
                         <Button onClick={() => change("pin", placement.point.lng + "," + placement.point.lat)}>
-                            Dela vald punkt
+                            Share selected location
                         </Button>
                     )}
                     <Button
                         variant={placement?.available || placement?.point ? "outline" : "default"}
                         onClick={() => setPlacement({ picking: true })}
                     >
-                        Välj punkt på globen
+                        Choose a point on the globe
                     </Button>
                     <Button variant="outline" onClick={() => setPlacement(null)}>
-                        Avbryt
+                        Cancel
                     </Button>
                 </DialogContent>
             </Dialog>
             <Dialog open={discover && !room && !!status?.active} onOpenChange={setDiscover}>
                 <DialogContent>
-                    <DialogTitle>Kartmöte pågår</DialogTitle>
+                    <DialogTitle>Map meeting in progress</DialogTitle>
                     <DialogDescription>
-                        {event?.title ?? "Ljusudden · Fiktiv mötesplats"}. Du är kvar utanför mötet tills du väljer hur
-                        du vill vara med.
+                        {event?.title ?? "Lighthouse Point · Fictional meeting location"}. Choose how to join when
+                        you’re ready.
                     </DialogDescription>
                     <Button disabled={!ready || busy || !status?.enabled} onClick={() => join("watch")}>
-                        Titta anonymt
+                        Watch anonymously
                     </Button>
                     <Button
                         variant="outline"
@@ -803,7 +891,7 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                             previewRole("join");
                         }}
                     >
-                        Delta
+                        Join meeting
                     </Button>
                 </DialogContent>
             </Dialog>
@@ -815,45 +903,51 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
             >
                 <DialogContent>
                     <DialogTitle>
-                        Syns som {preview?.guest && alias.trim() ? alias.trim() + " · Gäst" : preview?.profile.name}
-                        {preview?.role === "host" ? " · Värd" : ""}
+                        Joining as {preview?.guest && alias.trim() ? alias.trim() + " · Guest" : preview?.profile.name}
+                        {preview?.role === "host" ? " · Host" : ""}
                     </DialogTitle>
                     {preview?.profile && (
                         <div className="identity-preview">
                             <CirclePicture size="68px" circle={avatar(preview.profile.name, preview.profile.picture)} />
                             <div>
                                 <strong>{preview.profile.name}</strong>
-                                <p>{preview.profile.handle ? "Din Kamooni-profil" : "Gästprofil"}</p>
+                                <p>{preview.profile.handle ? "Your Kamooni profile" : "Guest profile"}</p>
                             </div>
                         </div>
                     )}
                     <DialogDescription>
                         {preview?.profile.handle
-                            ? "Ditt namn, din profilbild och länken till din profil blir synliga för alla i mötet, även anonyma tittare. "
-                            : "Du deltar med gästprofil. "}
-                        Mikrofon, kamera och kartmarkör är av tills du själv slår på dem.
+                            ? "Your name, photo and profile link will be visible to everyone, including anonymous viewers. "
+                            : "You’re joining as a guest. "}
+                        Your microphone, camera and map location start off.
+                        {(recording || transcribing) &&
+                            " The host is " +
+                                [recording && "recording", transcribing && "transcribing"]
+                                    .filter(Boolean)
+                                    .join(" and ") +
+                                " this call."}
                         {preview?.role === "host"
-                            ? " Anonym visning är på från start. När du lämnar avslutas mötet för alla."
+                            ? " Anonymous viewing starts enabled. Leaving ends the call for everyone."
                             : ""}
                     </DialogDescription>
                     {preview?.guest && (
                         <label className="grid gap-1 text-sm font-medium">
-                            Gästnamn (valfritt)
+                            Guest name (optional)
                             <input
                                 className="rounded-lg border p-2"
                                 maxLength={28}
                                 autoComplete="off"
-                                placeholder="Gäst"
+                                placeholder="Guest"
                                 value={alias}
                                 onChange={(e) => setAlias(e.target.value)}
                             />
                         </label>
                     )}
                     <Button disabled={busy} onClick={() => join(preview.role)}>
-                        {preview?.role === "host" ? "Starta som värd" : "Bekräfta och delta"}
+                        {preview?.role === "host" ? "Start as host" : "Confirm and join"}
                     </Button>
                     <Button variant="outline" disabled={busy} onClick={() => setPreview(null)}>
-                        Avbryt
+                        Cancel
                     </Button>
                 </DialogContent>
             </Dialog>
@@ -867,9 +961,9 @@ export default function Meeting({ mapboxKey, siteMode = false }) {
                     <DialogContent>
                         <CirclePicture circle={{ name: selected.name, circleType: "user" }} size="64px" />
                         <DialogTitle>
-                            {selected.name} · {selected.name === "Alex" ? "Värd" : "Deltagare"}
+                            {selected.name} · {selected.name === "Alex" ? "Host" : "Participant"}
                         </DialogTitle>
-                        <DialogDescription>Testprofil · Fiktiv testort</DialogDescription>
+                        <DialogDescription>Test profile · Fictional test location</DialogDescription>
                         <div className="flex items-center gap-2">
                             <MapPin size={18} />
                             {site(selected).name}

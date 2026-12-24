@@ -21,11 +21,11 @@ export function eventStart(date: string, time: string, allDay: boolean) {
 
 export function openingMessage(date: string, time: string, allDay: boolean, recurring: boolean) {
     const start = eventStart(date, time, allDay);
-    const lead = EVENT_JOIN_OPEN_MINUTES + " minuter före start";
-    if (!Number.isFinite(start.getTime())) return "Rummet öppnar " + lead + ".";
+    const lead = EVENT_JOIN_OPEN_MINUTES + " minutes before the start";
+    if (!Number.isFinite(start.getTime())) return "The room opens " + lead + ".";
     const opens = new Date(start.getTime() - EVENT_JOIN_OPEN_MINUTES * 60_000);
-    const clock = opens.toTimeString().slice(0, 5).replace(":", ".");
-    const yesterday = opens.toDateString() !== start.toDateString() ? " dagen före" : "";
-    const subject = recurring ? "Det första rummet" : "Rummet";
-    return subject + " öppnar kl. " + clock + yesterday + ", " + lead + ".";
+    const clock = opens.toTimeString().slice(0, 5);
+    const yesterday = opens.toDateString() !== start.toDateString() ? " the previous day" : "";
+    const subject = recurring ? "The first room" : "The room";
+    return subject + " opens at " + clock + yesterday + ", " + lead + ".";
 }

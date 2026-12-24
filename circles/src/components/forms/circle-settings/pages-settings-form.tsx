@@ -70,7 +70,8 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
                 let userData = await getUserPrivateAction();
                 setUser(userData);
                 if (planEvent && data.enabledModules.includes("events")) {
-                    router.replace(planningPath(origin));
+                    // Skip the cached planning redirect after enabling the module.
+                    router.replace(userData?.handle ? "/circles/" + encodeURIComponent(userData.handle) + "/events/create" : planningPath(origin));
                 } else {
                     router.refresh();
                 }
@@ -126,7 +127,7 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
                 </div>
 
                 <Button type="submit" disabled={isSubmitting || (planEvent && !enabledModules.includes("events"))}>
-                    {isSubmitting ? "Saving..." : planEvent ? "Spara och fortsätt" : "Save Changes"}
+                    {isSubmitting ? "Saving..." : planEvent ? "Save and continue" : "Save Changes"}
                 </Button>
             </form>
         </Form>

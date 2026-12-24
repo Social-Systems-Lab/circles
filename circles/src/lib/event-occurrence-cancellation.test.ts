@@ -46,7 +46,7 @@ assert.match(
 assert.match(detailSource, />Keep meeting</, "the confirmation provides a non-destructive exit");
 assert.match(detailSource, /Cancel occurrence/, "the confirmation action is occurrence-scoped");
 assert.match(detailSource, /This occurrence is cancelled\./, "cancelled occurrence state is rendered");
-assert.match(detailSource, /RSVP changes are unavailable/, "RSVP controls are suppressed on cancelled occurrences");
+assert.match(detailSource, /const open = event\.stage === "open" && !isCancelled;[\s\S]*?if \(!open\) return null;/, "RSVP controls are suppressed on cancelled occurrences");
 assert.match(detailSource, /Edit series/, "series editing remains clearly distinct");
 assert.match(detailSource, /Cancel series/, "whole-series cancellation remains clearly distinct");
 

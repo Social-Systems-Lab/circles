@@ -66,28 +66,28 @@ export function getEventJoinState(
         href,
         isEnabled: enabled,
         isMissingLink: false,
-        label: internal ? "Kamooni-video" : "Join",
+        label: internal ? (enabled ? "Join video meeting" : "Video lobby") : "Join",
         title: internal ? localTitle : externalTitle,
         ...(internal ? { internal: true } : {}),
     });
     if (event.stage === "cancelled" || event.isOccurrenceCancelled || event.occurrenceStatus === "cancelled") {
-        return state(false, "Eventet är inställt.", "This event has been cancelled.");
+        return state(false, "This event has been cancelled.", "This event has been cancelled.");
     }
     const invalidStart = !start || !Number.isFinite(start.getTime());
     if (internal && (event.stage !== "open" || !id || invalidStart)) {
-        return state(false, "Mötet är inte tillgängligt.", "");
+        return state(false, "Meeting unavailable.", "");
     }
     if (start && !invalidStart) {
         if (now.getTime() < start.getTime() - EVENT_JOIN_OPEN_MINUTES * 60_000) {
             return state(
                 false,
-                `Öppnar ${EVENT_JOIN_OPEN_MINUTES} minuter före start.`,
+                `Opens ${EVENT_JOIN_OPEN_MINUTES} minutes before the start.`,
                 `Available ${EVENT_JOIN_OPEN_MINUTES} minutes before start`,
             );
         }
-        if (now.getTime() > eventJoinEnd(event)) {
-            return state(false, "Eventet har avslutats.", "This event has ended.");
+        if (!internal && now.getTime() > eventJoinEnd(event)) {
+            return state(false, "This event has ended.", "This event has ended.");
         }
     }
-    return state(true, "Öppna Kamooni-videomötet", "Join event");
+    return state(true, "Join video meeting", "Join event");
 }

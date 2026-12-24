@@ -164,6 +164,12 @@ assert.equal(
     "an untouched occurrence retains the read-only legacy series fallback",
 );
 
+assert.equal(
+    applyEventOccurrenceRsvpState(legacyDisplay, [{ userDid: otherDid, status: "interested" }], userDid).userRsvpStatus,
+    "going",
+    "another person's reply leaves my series RSVP intact for the reminder and the lobby",
+);
+
 const going = applyEventOccurrenceRsvpState(
     legacyDisplay,
     [

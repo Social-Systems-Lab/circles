@@ -43,7 +43,7 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             entry = edited = fixture;
             await go(host, url + "dev/meeting?event=" + id);
         } else {
-            await host.getByRole("link", { name: "Planera ett event" }).click();
+            await host.getByRole("link", { name: "Plan an event" }).click();
             await host.waitForURL(url + "circles/" + a.handle + "/settings/pages?from=meeting");
             const toggle = host.locator("form").getByText("Events", { exact: true }).locator("..").getByRole("switch");
             await toggle.waitFor({ timeout: 20000 });
@@ -57,28 +57,28 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
                     .catch(() => {});
             }
             assert.equal(await toggle.getAttribute("aria-checked"), "true");
-            await click(host, "Spara och fortsätt");
+            await click(host, "Save and continue");
             await host.waitForURL(base + "/create", { waitUntil: "commit", timeout: 120000 });
             log("module enabled");
             log("create route");
             host.setDefaultTimeout(45000);
-            await host.locator("#title").fill("Synthetic video");
-            await host.getByText("Huvudarrangör", { exact: true }).waitFor();
+            await host.getByText("Primary host circle", { exact: true }).waitFor();
             await host.locator("#circle-select").filter({ hasText: a.name }).waitFor({ timeout: 35000 });
-            await shown(host, "Låst");
+            await shown(host, "Locked");
+            await host.locator("#title").fill("Synthetic video");
             await host.locator("#description").fill("Synthetic schedule");
             await host.locator("#allDay").click();
             const date = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
             await host.locator("input[type=date]").nth(0).fill(date(0));
             await host.locator("input[type=date]").nth(1).fill(date(1));
-            await host.getByRole("radio", { name: "Videomöte", exact: true }).check();
-            assert(await host.getByRole("radio", { name: "I Kamooni" }).isChecked());
+            await host.getByRole("radio", { name: "Video meeting", exact: true }).check();
+            assert(await host.getByRole("radio", { name: "On Kamooni" }).isChecked());
             assert.equal(await host.locator("#virtualUrl").count(), 0);
             log("form");
-            await click(host, "Publicera");
+            await click(host, "Publish");
             const toast = host
                 .locator("[role=status]")
-                .filter({ hasText: /Fel|Kontrollera formuläret|Behörighet saknas|Sparat/ })
+                .filter({ hasText: /Error|Validation|Not allowed|Success/ })
                 .first();
             await Promise.race([
                 toast.waitFor({ timeout: 30000 }),
@@ -86,7 +86,7 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             ]);
             if (await toast.isVisible()) {
                 const message = await toast.innerText();
-                if (!message.includes("Sparat")) {
+                if (!message.includes("Success")) {
                     log(
                         "save: " +
                             message
@@ -101,23 +101,42 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             entry = await db.Events.findOne({ ...own, title: "Synthetic video" });
             assert(entry?.kamooniMeeting && entry.isVirtual && !entry.virtualUrl && entry.stage === "open");
             id = String(entry._id);
-            await shown(host, "Kamooni-video");
-            log("created");
+            await shown(host, "Join video meeting");
+            const capture = async (page, name) => {
+                if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + "/" + name + ".png" });
+            };
+            await host.locator("#event-rsvp").scrollIntoViewIfNeeded();
+            await capture(host, "desktop-event");
+            await click(host, "Copy invite link");
+            const invite = await host.evaluate(() => navigator.clipboard.readText());
+            assert.equal(invite, base + "/" + id + "?respond=1#event-rsvp");
+            const attendee = await newPage(false, b.cookie);
+            await attendee.setViewportSize({ width: 390, height: 844 });
+            await go(attendee, invite);
+            await attendee.getByRole("link", { name: "Join video meeting" }).waitFor();
+            await capture(attendee, "mobile-invite");
+            await click(attendee, "I’ll attend");
+            await click(attendee, "Confirm attendance");
+            await attendee.getByText("You’re on the list", { exact: true }).first().waitFor();
+            await capture(attendee, "mobile-attending");
+            assert(await db.EventRsvps.findOne({ eventId: id, userDid: b.owned.did, status: "going" }));
+            await attendee.context().close();
+            log("created, shared and accepted on mobile");
             await go(host, base + "/" + id + "/edit");
-            await host.getByText("Huvudarrangör", { exact: true }).waitFor();
-            await host.getByRole("radio", { name: "På plats och via video" }).check();
-            assert(await host.getByRole("radio", { name: "I Kamooni" }).isChecked());
+            await host.getByText("Primary host circle", { exact: true }).waitFor();
+            await host.getByRole("radio", { name: "In person and online" }).check();
+            assert(await host.getByRole("radio", { name: "On Kamooni" }).isChecked());
             await host.locator("#title").fill("Synthetic hybrid");
-            await click(host, "Spara ändringar");
+            await click(host, "Save changes");
             await host.waitForURL(base, { timeout: 45000 });
             edited = await db.Events.findOne({ ...own, _id: entry._id });
             assert(edited.isHybrid && !edited.isVirtual && edited.kamooniMeeting);
             log("edited");
-            await click(host, "Kamooni-video");
+            await click(host, "Join video meeting");
         }
         const link = url + "dev/meeting?event=" + id;
         await host.waitForURL(link);
-        await shown(host, "Var värd");
+        await shown(host, "Start meeting");
         log("timeline");
         const api = async (page, key, path = "status", extra = {}) =>
             page.evaluate(
@@ -137,7 +156,7 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
                 },
                 { key, path, extra },
             );
-        await click(host, "Kopiera länk");
+        await click(host, "Copy link");
         assert.equal(await host.evaluate(() => navigator.clipboard.readText()), link);
         const { _id, ...template } = edited;
         const add = async (overrides) => String((await db.Events.insertOne({ ...template, ...overrides })).insertedId);
@@ -159,7 +178,8 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             assert.equal((await api(host, series)).code, 404);
             assert.equal((await api(host, series + "_1")).code, 404);
             assert.equal((await api(host, ext)).code, 404);
-            for (const key of [later, blocked, ended]) {
+            assert((await api(host, ended)).allowed);
+            for (const key of [later, blocked]) {
                 assert.equal((await api(host, key)).allowed, false);
                 assert.equal((await api(host, key, "watch")).code, 403);
                 assert.equal((await api(host, key, "host")).code, 403);
@@ -169,12 +189,12 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             assert.equal((await api(host, other, "host", { "X-Meeting-Preview": proof })).code, 409);
             log("time limits, series identity, cancellation, external event and room-bound confirmation OK");
         }
-        await click(host, "Var värd");
-        await click(host, "Starta som värd");
+        await click(host, "Start meeting");
+        await click(host, "Start as host");
         await shown(host, below);
-        await click(host, "Kamera av");
-        await shown(host, "Kamera på");
-        await click(host, "Mikrofon av");
+        await click(host, "Camera off");
+        await shown(host, "Camera on");
+        await click(host, "Mic off");
         assert((await api(host, id)).active);
         for (const key of [other, first, ""]) assert.equal((await api(host, key)).active, false);
         const guest = await newPage(false, b.cookie);
@@ -188,13 +208,13 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             await guest.locator('a[href="https://example.invalid/video"]').first().waitFor();
         }
         await go(guest, base + "/" + id);
-        const detailLink = guest.getByRole("link", { name: "Kamooni-video", exact: true });
+        const detailLink = guest.getByRole("link", { name: "Join video meeting", exact: true });
         await detailLink.waitFor({ timeout: 90000 });
         assert.equal(await detailLink.getAttribute("href"), new URL(link).pathname + new URL(link).search);
         await detailLink.click();
         await guest.waitForURL(link, { timeout: 25000 });
         log("detail entry");
-        await click(guest, "Titta anonymt");
+        await click(guest, "Watch anonymously");
         await media(guest);
         assert.equal(await captures(guest), 0);
         assert(guest.info.permission.hidden);
@@ -203,7 +223,7 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
         await guest.locator(".back-event").click();
         await guest.waitForURL(base + "/" + id);
         await guest.locator(".call-dock").waitFor();
-        await click(guest, "Tillbaka till mötet");
+        await click(guest, "Back to meeting");
         await guest.waitForURL(link);
         await media(guest);
         assert.equal(guest.joins, joins);
@@ -216,24 +236,24 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
             .locator('a[href^="' + new URL(base + "/" + other).pathname + '"]')
             .first()
             .click();
-        await guest.getByRole("link", { name: "Kamooni-video", exact: true }).click();
+        await guest.getByRole("link", { name: "Join video meeting", exact: true }).click();
         await guest.locator(".meeting-notice").waitFor();
         await media(guest);
         assert.equal(guest.joins, joins);
-        await guest.getByText("Tillbaka till samtalet", { exact: true }).click();
+        await guest.getByText("Return to call", { exact: true }).click();
         await guest.waitForURL(link);
-        await click(guest, "Delta");
-        await click(guest, "Bekräfta och delta");
-        await shown(guest, "Kamera av");
+        await click(guest, "Join meeting");
+        await click(guest, "Confirm and join");
+        await shown(guest, "Camera off");
         await host.locator(".tile").filter({ hasText: b.name }).waitFor();
         const second = await newPage(false, b.cookie);
         await go(second, url + "dev/meeting?event=" + other);
-        await click(second, "Var värd");
-        await click(second, "Starta som värd");
+        await click(second, "Start meeting");
+        await click(second, "Start as host");
         await shown(second, below);
         const direct = await newPage(false);
-        await click(direct, "Var värd");
-        await click(direct, "Starta som värd");
+        await click(direct, "Start meeting");
+        await click(direct, "Start as host");
         await shown(direct, below);
         assert.equal(await second.locator(".tile").count(), 1);
         assert.equal(await direct.locator(".tile").count(), 1);
@@ -242,11 +262,11 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
         log("simultaneous events, direct call and switch guard OK");
         await db.Events.updateOne({ ...own, _id: entry._id }, { $set: { stage: "cancelled" } });
         await host.locator(".tile").first().waitFor({ state: "detached" });
-        await shown(host, "Eventet är inställt.");
+        await shown(host, "This event has been cancelled.");
         await guest.locator(".tile").first().waitFor({ state: "detached" });
         assert((await api(second, other)).active && (await api(direct, "")).active);
-        await click(second, "Lämna");
-        await click(direct, "Lämna");
+        await click(second, "Leave");
+        await click(direct, "Leave");
         log("cancellation closes only the corresponding room OK");
     } catch (err) {
         for (const p of pages) {
@@ -260,14 +280,14 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
                                 .map((el) => el.id)
                                 .filter((v) => /^[a-zA-Z]+$/.test(v)),
                             access: document.body.innerText.includes("Access Denied"),
-                            hasMeeting: document.body.innerText.includes("Kamooni-video"),
+                            hasMeeting: document.body.innerText.includes("Join video meeting"),
                             detail: document.body.innerText.includes("Back to Events"),
                             hydrated: !!document.querySelector("a[href*='/dev/meeting?event=']"),
                             error: document.body.innerText.includes("Error"),
                             title: !!document.querySelector("#title"),
                             dialog: !!document.querySelector("[role=dialog]"),
                             publish: [...document.querySelectorAll("button")].some(
-                                (el) => el.innerText === "Publicera" && !el.disabled,
+                                (el) => el.innerText === "Publish" && !el.disabled,
                             ),
                         }))
                         .catch(() => ({})),
@@ -281,6 +301,11 @@ export async function verifyEvents({ a, b, db, open, click, shown, captures, med
                 .context()
                 .close()
                 .catch(() => {});
+        const fixtures = await db.Events.find(own).toArray();
+        await db.EventRsvps.deleteMany({
+            eventId: { $in: fixtures.map((row) => String(row._id)) },
+            userDid: b.owned.did,
+        });
         await db.Events.deleteMany(own);
     }
 }

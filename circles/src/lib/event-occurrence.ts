@@ -269,7 +269,8 @@ export function applyEventOccurrenceRsvpState(
     return {
         ...event,
         attendees: occurrenceRsvps.filter((rsvp) => rsvp.status === "going").length,
-        userRsvpStatus: userRsvp?.status ?? "none",
+        // Another attendee's response should not erase this viewer's series RSVP.
+        userRsvpStatus: userRsvp?.status ?? event.userRsvpStatus ?? "none",
     };
 }
 

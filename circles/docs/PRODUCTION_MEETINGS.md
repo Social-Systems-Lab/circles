@@ -6,6 +6,16 @@ NGINX sends `/meet-api/` to one private gateway and blocks `/dev/meeting`. Next 
 event, session, guest policy and time window. A link contains no room credentials.
 The gateway keeps live call state in memory. Run exactly one instance.
 
+## Event invitations and in-call tools
+
+- **Copy invite link** opens the RSVP and calendar actions for the selected date. Signing in preserves the destination. **Copy video link** opens the lobby. A link never overrides event visibility, circle access or guest permissions. Email guests use their personal invitation to respond.
+- The room opens 15 minutes before the start. The scheduled end is for the calendar only. An authorized member can start a new session later while the event remains open. The host leaving ends the current session. Cancellation and access checks still run during the call.
+- Participants can share a tab, window or display on browsers with display capture. Tab audio depends on the browser and the selection in the picker. Anonymous viewers can only watch.
+- Hosts use **More** to start recording or English transcription after asking participants for permission. Everyone sees a notice. Recording captures published call audio and shared screens, falling back to the cameras. Keep the tab visible and stop before closing to download the local file. Long recordings use browser memory.
+- Transcription runs in a worker on the host device. On first use it loads a pinned Whisper Tiny model from Hugging Face and the WebAssembly runtime from the gateway. The host sees a rolling caption and downloads a timestamped text file when stopping. It needs a modern browser, enough memory and access to the model files. Silence produces no transcript. No recordings or transcripts are stored on Kamooni.
+- Rebuild the app, gateway and cron images together. The cron service calls the authenticated meeting reminder route every minute. Timed video and hybrid meetings are eligible in the last ten minutes before start. Verified organizers and attendees, plus confirmed email guests with an unchanged approved link, get a reminder. A response for one date overrides a series RSVP. The MongoDB meetingReminders collection holds only a hashed delivery key and an expiry. A provider failure returns HTTP 502 and the claim is retained to avoid duplicate email after ambiguous timeouts.
+- In the isolated SiteTest setup, run the existing profile checks with `--events` for creation and mobile RSVP or `--experience` for Mailpit delivery, media, transcription startup, overtime and cancellation. The latter allows public model downloads and uses synthetic participants. Set `MEETING_TEST_SPEECH` to an absolute path to the whisper.cpp JFK WAV test fixture to also check recognition and the downloaded transcript.
+
 ## Verify a candidate without production access
 
 Use a clean checkout in `circles` with Docker, Node 22, Chrome and OpenSSL. Install the

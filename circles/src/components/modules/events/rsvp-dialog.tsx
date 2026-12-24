@@ -58,7 +58,7 @@ export default function RsvpDialog({ open, onOpenChange, circleHandle, eventId }
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-[525px]">
                 <DialogHeader>
-                    <DialogTitle>RSVP: I&apos;m going</DialogTitle>
+                    <DialogTitle>Confirm attendance</DialogTitle>
                     <DialogDescription>
                         Add an optional message and choose if you want to appear publicly in the participants list.
                     </DialogDescription>
@@ -104,7 +104,7 @@ export default function RsvpDialog({ open, onOpenChange, circleHandle, eventId }
                         Cancel
                     </Button>
                     <Button onClick={onConfirm} disabled={isPending}>
-                        {isPending ? "Saving…" : "Confirm"}
+                        {isPending ? "Saving…" : "Confirm attendance"}
                     </Button>
                 </DialogFooter>
             </DialogContent>

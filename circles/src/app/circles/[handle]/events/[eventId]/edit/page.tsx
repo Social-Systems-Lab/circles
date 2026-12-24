@@ -52,7 +52,7 @@ export default async function EditEventPage(props: PageProps) {
                 <Button asChild className="mt-4">
                     <Link href={`/circles/${circle.handle}/events/${params.eventId}`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        {localSite ? "Tillbaka till eventet" : "Back to Event"}
+                        Back to Event
                     </Link>
                 </Button>
             </div>
@@ -72,10 +72,10 @@ export default async function EditEventPage(props: PageProps) {
                 <Button asChild variant="ghost" className="mr-2">
                     <Link href={`/circles/${circle.handle}/events/${params.eventId}`}>
                         <ArrowLeft className="mr-2 h-4 w-4" />
-                        {localSite ? "Tillbaka till eventet" : "Back to Event"}
+                        Back to Event
                     </Link>
                 </Button>
-                <h1 className="text-2xl font-bold">{localSite ? "Redigera event" : "Edit Event"}</h1>
+                <h1 className="text-2xl font-bold">Edit Event</h1>
             </div>
 
             <div className="p-4">

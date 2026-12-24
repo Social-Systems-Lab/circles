@@ -21,10 +21,10 @@ export default async function PagesSettingsPage(props: PageProps) {
 
     return (
         <div className="container py-6">
-            <h1 className="mb-6 text-2xl font-bold">{planEvent ? "Planera ett event" : "Modules Settings"}</h1>
+            <h1 className="mb-6 text-2xl font-bold">{planEvent ? "Plan an event" : "Modules Settings"}</h1>
             <p className="mb-6 text-muted-foreground">
                 {planEvent
-                    ? "För att skapa event på din profil behöver du först slå på Events. När du sparar visas Events i din profilmeny och du kommer vidare till eventplaneringen."
+                    ? "Enable Events to plan a meeting on your profile. Saving adds Events to your menu and opens the event form."
                     : "Manage the modules that appear in the circle’s navigation menu. Enable or disable modules to control what functionality is available in your circle."}
             </p>
             <PagesSettingsForm

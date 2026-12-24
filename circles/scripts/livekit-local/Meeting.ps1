@@ -76,7 +76,7 @@ function Start-MeetingProcess($path, $arguments, $name) {
     Start-Process -FilePath $path -WorkingDirectory $PSScriptRoot -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput "$runtime\$name.log" -RedirectStandardError "$runtime\$name-error.log"
 }
 function Wait-MeetingProcess($process, $uri) {
-    for ($i=0; $i -lt 50; $i++) {
+    for ($i=0; $i -lt 180; $i++) {
         if ($process.HasExited) { break }
         try {
             Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 6 | Out-Null

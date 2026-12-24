@@ -372,6 +372,14 @@ test("signed-out email invitees return to the RSVP controls after login", async 
     assert.equal(validateInternalLoginRedirect(loginUrl.searchParams.get("redirectTo")), destination);
 });
 
+test("a bare shared event URL also returns signed-out visitors to the invitation", async () => {
+    const path = `/circles/demo/events/${eventId}`;
+    const response = await middleware(new NextRequest(new URL(path, "https://kamooni.example.invalid")));
+    const login = new URL(response!.headers.get("location")!);
+    assert.equal(login.pathname, "/login");
+    assert.equal(login.searchParams.get("redirectTo"), path + "?respond=1#event-rsvp");
+});
+
 test("Toolbox links to the existing RSVP controls and omits pending identities from the timeline", () => {
     const source = readFileSync("src/components/layout/user-toolbox.tsx", "utf8");
     assert.match(source, /Awaiting response/);
@@ -380,11 +388,13 @@ test("Toolbox links to the existing RSVP controls and omits pending identities f
     assert.match(source, /events=\{timelineEvents\}/);
     const detail = readFileSync("src/components/modules/events/event-detail.tsx", "utf8");
     assert.match(detail, /id="event-rsvp"[\s\S]*renderRsvpControls\(\)/);
-    const controls = detail.match(/const renderRsvpControls = \(\) => \{[\s\S]*?if \(!isRecurringOccurrence\)/)?.[0];
-    assert.ok(controls);
-    assert.match(controls, /if \(hasInvitation\)/);
-    assert.match(controls, /\["going", "Attending", onGoing\]/);
-    assert.match(controls, /\["interested", "Interested", \(\) => onRsvp\("interested"\)\]/);
-    assert.match(controls, /\["cancelled", "Not interested", onCancelRsvp\]/);
-    assert.match(controls, /aria-pressed=\{selected === status\}/);
+    const controls = detail.slice(detail.indexOf("const renderRsvpControls"), detail.indexOf("const videoEntry"));
+    assert.match(controls, /onClick=\{onGoing\}/);
+    assert.match(controls, /onRsvp\("interested"\)/);
+    assert.match(controls, /hasInvitation \|\| attending/);
+    assert.match(controls, /onClick=\{onCancelRsvp\}/);
+    for (const state of ["attending", "interested", "declined"])
+        assert.ok(controls.includes("aria-pressed={" + state + "}"));
+    assert.match(detail, /Copy invite link/);
+    assert.match(detail, /Open video lobby/);
 });

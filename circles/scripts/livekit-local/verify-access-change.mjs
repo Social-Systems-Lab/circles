@@ -42,7 +42,7 @@ export async function verifyAccessChange({ a, db, open, url }) {
         assert.equal(await page.locator("#includeCreated").count(), 0);
         await db.Circles.updateOne(a.owned, { $addToSet: { enabledModules: "events" } });
         denied = false;
-        await page.getByRole("button", { name: "Försök igen" }).click();
+        await page.getByRole("button", { name: "Try again" }).click();
         await toggle.waitFor();
         console.log("Action: denied, no stale events, notice OK");
     } finally {

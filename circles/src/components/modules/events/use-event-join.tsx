@@ -27,10 +27,10 @@ export function useEventJoin(event: EventDisplay, options: Parameters<typeof get
         return {
             internal: true,
             href: undefined,
-            label: "Kamooni-video",
+            label: "Join video meeting",
             isEnabled: false,
             isMissingLink: false,
-            title: "Kontrollerar mötestid…",
+            title: "Checking meeting time…",
         };
     return getEventJoinState(event, { ...options, local, origin, now });
 }

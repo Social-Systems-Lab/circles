@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createHmac, randomUUID } from "node:crypto";
@@ -109,9 +110,9 @@ if (!deployed && (inApp || site)) {
 }
 
 function describe(count) {
-    if (count < 5) return "Färre än 5 anonyma tittare";
+    if (count < 5) return "Fewer than 5 anonymous viewers";
     const low = count < 10 ? 5 : count - (count % 10);
-    return low + "–" + (low === 5 ? 9 : low + 9) + " anonyma tittare";
+    return low + "–" + (low === 5 ? 9 : low + 9) + " anonymous viewers";
 }
 
 // Re-read the ordinary Kamooni session before confirmation. A changed account
@@ -129,7 +130,7 @@ async function resolveViewer(req, role, point = false) {
     });
     if (!response.ok) throw Error("profile");
     const result = await response.json();
-    return result.guest ? { profile: { name: "Gäst" }, guest: true } : result;
+    return result.guest ? { profile: { name: "Guest" }, guest: true } : result;
 }
 function manualPoint(header) {
     if (typeof header !== "string" || header.length > 60) return;
@@ -168,6 +169,13 @@ setInterval(() => {
     }
 }, 10000);
 
+// Only load the transcription runtime on demand. No meeting media passes through these endpoints.
+const speechAssets = new Map([
+    ["/transcribe.js", "transcribe.js"],
+    ["/speech-input.js", "speech-input.js"],
+    ...["transformers.min.js", "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"]
+        .map((file) => ["/" + file, "node_modules/@huggingface/transformers/dist/" + file]),
+]);
 let drainUntil = 0;
 const server = createServer(async (req, res) => {
     if (deployed && req.url === "/idle" && req.socket.remoteAddress === "127.0.0.1") {
@@ -187,6 +195,14 @@ const server = createServer(async (req, res) => {
     }
     if (site) {
         if (req.headers.host !== address) return res.writeHead(403).end();
+        if (req.method === "GET" && speechAssets.has(req.url)) {
+            res.setHeader("Content-Type", req.url.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+            res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+            res.setHeader("Referrer-Policy", "no-referrer");
+            createReadStream(new URL(speechAssets.get(req.url), import.meta.url))
+                .on("error", () => res.destroy()).pipe(res);
+            return;
+        }
         // The entire site, including middleware, server actions and sessions, belongs
         // to Next. Only the exact local meeting endpoints terminate here.
         const meetingRequest =
@@ -194,6 +210,7 @@ const server = createServer(async (req, res) => {
                 ? ["/meeting.js", "/status", "/meeting-invitations"].includes(req.url)
                 : req.method === "POST" &&
                   [
+                      "/record", "/stop-record", "/transcribe", "/stop-transcribe",
                       "/preview-host",
                       "/share-meeting",
                       "/unshare-meeting",
@@ -245,7 +262,7 @@ const server = createServer(async (req, res) => {
     if (eventId) {
         if (!/^[a-f0-9]{24}(?:_\d{1,15})?$/.test(eventId)) return json({}, 404);
         event = await eventAccess(eventId, req.headers.cookie).catch(() => null);
-        if (!event) return json({ error: "Logga in med ett konto som har tillgång till eventet." }, 404);
+        if (!event) return json({ error: "Sign in with an account that has access to this event." }, 404);
         if (!event.allowed) {
             if (req.url === "/status") return json({ event, active: false, enabled: false });
             return json({ error: event.reason }, 403);
@@ -308,7 +325,7 @@ function createRoom(eventId) {
                     handle: current.profile.handle,
                     eventId,
                     enabled,
-                    title: event?.title ?? "Kartmöte",
+                    title: event?.title ?? "Map meeting",
                     cover: event?.cover,
                     starts: event?.starts,
                 });
@@ -385,24 +402,24 @@ function createRoom(eventId) {
             if (asset) return res.writeHead(200, { "Content-Type": asset[0] }).end(asset[1]);
             if (req.url === "/status") {
                 const self = visible().find((p) => req.headers.authorization === "Bearer " + p.control);
-                return json({ active: !!host?.active, enabled, range, event, inviting: !!self?.inviting });
+                return json({ active: !!host?.active, enabled, range, event, ...(eventId && { recording: !!host?.recording, transcribing: !!host?.transcribing }), ...(site && { inviting: !!self?.inviting }) });
             }
             return json({}, 404);
         }
         if (req.method !== "POST" || req.headers.origin !== origin) return json({}, 403);
         if (deployed && ["/host", "/watch", "/join"].includes(req.url) && tickets.size >= 64)
-            return json({ error: "För många anslutningsförsök. Försök igen om en stund." }, 429);
+            return json({ error: "Too many attempts. Try again shortly." }, 429);
         let account;
         if (site && ["/preview-host", "/preview-join", "/host", "/join"].includes(req.url)) {
             const role = req.url.endsWith("host") ? "host" : "join";
             try {
                 account = await resolveViewer(req, role);
             } catch {
-                return json({ error: "Kunde inte verifiera din publika profil. Kontrollera inloggningen." }, 403);
+                return json({ error: "Could not verify your profile. Check your sign-in." }, 403);
             }
             if (req.url.startsWith("/preview-")) {
                 if (eventId && account.guest && role === "host")
-                    return json({ error: "Logga in för att starta mötet." }, 403);
+                    return json({ error: "Sign in to start the meeting." }, 403);
                 return json({
                     profile: account.profile,
                     guest: !!account.guest,
@@ -412,7 +429,7 @@ function createRoom(eventId) {
             const proof = req.headers["x-meeting-preview"];
             const expires = Number(proof?.split(".")[0]);
             if (!(expires > Date.now()) || proof !== previewProof(role, account, expires))
-                return json({ error: "Förhandsgranska din profil igen." }, 409);
+                return json({ error: "Preview your profile again." }, 409);
             if (account.guest) {
                 if (eventId && role === "host") return json({}, 403);
                 let alias;
@@ -422,8 +439,8 @@ function createRoom(eventId) {
                     return json({}, 400);
                 }
                 if (alias && !/^[\p{L}\p{M}\p{N} .'-]{1,28}$/u.test(alias))
-                    return json({ error: "Ange ett kort gästnamn med bokstäver eller siffror." }, 400);
-                account.profile.name = alias ? alias + " · Gäst" : "Gäst";
+                    return json({ error: "Choose a short guest name using letters or numbers." }, 400);
+                account.profile.name = alias ? alias + " · Guest" : "Guest";
             }
         }
         switch (req.url) {
@@ -439,19 +456,21 @@ function createRoom(eventId) {
                     person.account.subject !== viewer?.subject ||
                     (eventId && (!publicEvent?.isPublic || !publicEvent.guestsAllowed || !publicEvent.allowed))
                 )
-                    return json({ error: "Mötet kan inte delas offentligt." }, 403);
+                    return json({ error: "This meeting cannot be shared publicly." }, 403);
                 person.inviting = true;
                 return json({});
             }
             case "/host":
+                // Give a cold local RTC server time to initialise before the SDK starts its five-second join timer.
+                if (siteTest && eventId && !host) await admin.createRoom({ name: room });
                 if (Date.now() < drainUntil) return json({}, 503);
-                if (host) return json({ error: "Rummet har redan en värd." }, 409);
+                if (host) return json({ error: "This room already has a host." }, 409);
                 return json(issue("host", account));
             case "/watch":
-                if (!enabled) return json({ error: "Anonym visning är avstängd." }, 403);
+                if (!enabled) return json({ error: "Anonymous viewing is disabled." }, 403);
                 return json(issue("watch"));
             case "/join":
-                if (!host?.active) return json({ error: "Vänta på värden." }, 409);
+                if (!host?.active) return json({ error: "Wait for the host." }, 409);
                 return json(issue("join", account));
             case "/check-pin":
             case "/placement":
@@ -492,18 +511,31 @@ function createRoom(eventId) {
                             )
                                 await updatePin(person, null);
                         } else {
-                            if (!same) return json({ error: "Kontot har ändrats. Lämna mötet och gå med igen." }, 403);
+                            if (!same) return json({ error: "Your account changed. Leave and rejoin." }, 403);
                             if (req.url === "/placement") return json({ available: !!current.point });
                             const point = profilePoint ? current.point : manualPoint(source);
-                            if (!point) return json({ error: "Välj en punkt på möteskartan." }, 400);
+                            if (!point) return json({ error: "Choose a point on the meeting map." }, 400);
                             person.pinVersion = randomUUID();
                             await updatePin(person, { ...point, source: profilePoint ? "profile" : "meeting" });
                         }
                     }
                     return json({});
                 } catch {
-                    return json({ error: "Kunde inte ändra kartvisningen. Försök igen." }, 502);
+                    return json({ error: "Could not update the map. Try again." }, 502);
                 }
+            }
+            case "/record":
+            case "/stop-record":
+            case "/transcribe":
+            case "/stop-transcribe": {
+                const owner = host;
+                if (!eventId || !owner?.active || req.headers.authorization !== "Bearer " + owner.control)
+                    return json({}, 403);
+                const key = req.url.endsWith("record") ? "recording" : "transcribing";
+                const active = !req.url.startsWith("/stop-");
+                await admin.updateParticipant(room, owner.identity, { attributes: { [key]: active ? "on" : "" } });
+                owner[key] = active;
+                return json({});
             }
             case "/open":
             case "/close":
@@ -550,10 +582,10 @@ function createRoom(eventId) {
             const check = async () => {
                 const event = await eventAccess(eventId, cookie).catch(() => null);
                 if (finished) return;
-                if (!event?.allowed || event.ends < Date.now()) return close();
+                if (!event?.allowed) return close();
                 if (event.guest && role === "host") return close();
                 if (!event.isPublic || !event.guestsAllowed) ticket.inviting = false;
-                nextCheck = setTimeout(check, Math.min(12000, event.ends - Date.now() + 1));
+                nextCheck = setTimeout(check, 12000);
             };
             await check();
             if (finished || (role !== "host" && !host?.active)) return close();
@@ -580,7 +612,10 @@ function createRoom(eventId) {
             canPublish: !hidden,
             canPublishData: false,
             canUpdateOwnMetadata: false,
-            canPublishSources: hidden ? undefined : [TrackSource.CAMERA, TrackSource.MICROPHONE],
+            canPublishSources: hidden ? undefined : [
+                TrackSource.CAMERA, TrackSource.MICROPHONE,
+                ...(eventId ? [TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO] : []),
+            ],
         });
         url.searchParams.set("access_token", await token.toJwt());
         if (finished) return;

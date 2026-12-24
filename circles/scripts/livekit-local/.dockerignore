@@ -3,3 +3,5 @@
 !package-lock.json
 !server.mjs
 !call.js
+!transcribe.js
+!speech-input.js
