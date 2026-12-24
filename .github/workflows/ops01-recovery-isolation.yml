@@ -1,0 +1,25 @@
+name: OPS01 Synthetic Recovery Isolation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'circles/scripts/ops01-recovery/**'
+      - '.github/workflows/ops01-recovery-isolation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-recovery:
+    name: Synthetic isolation, login and attachment authorization
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check recovery gates
+        run: python3 -B -m unittest discover -s circles/scripts/ops01-recovery -p 'test_*.py'
+      - name: Exercise the loopback browser against synthetic data
+        run: bash circles/scripts/ops01-recovery/test-isolation.sh

@@ -1,0 +1,36 @@
+{
+  "snapshot_id": "1111111111111111111111111111111111111111111111111111111111111111",
+  "recovery_fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+  "receiver_fingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB",
+  "recovery_hostname": "kamooni-recovery-synthetic",
+  "receiver_dir": "/run/kamooni-recovery-synthetic",
+  "app_sha": "3333333333333333333333333333333333333333",
+  "mongo_digest": "mongo@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "minio_digest": "minio/minio@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+  "images_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+  "deployment_id": "synthetic-deployment",
+  "verified_by": "synthetic",
+  "production_ssh": "source.example.invalid",
+  "recovery_ssh": "target.example.invalid",
+  "cloud": "synthetic",
+  "project_id": "77777777777777777777777777777777",
+  "server_id": "88888888-8888-8888-8888-888888888888",
+  "volume_ids": [
+    "99999999-9999-9999-9999-999999999999"
+  ],
+  "port_ids": [
+    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  ],
+  "account_email": "synthetic@example.invalid",
+  "account_did": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "chat_id": "cccccccccccccccccccccccc",
+  "message_id": "dddddddddddddddddddddddd",
+  "attachment_path": "/private-media/eeeeeeeeeeeeeeeeeeeeeeee",
+  "image_ids": {
+    "mongo": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "minio": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "app": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "browser": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "historical_missing_dids_sha256": null
+}
