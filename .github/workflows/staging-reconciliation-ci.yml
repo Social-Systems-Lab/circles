@@ -1,0 +1,231 @@
+name: Staging reconciliation verification
+
+on:
+  push:
+    branches:
+      - codex/staging-minio-livekit-reconciliation
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.track }}
+    strategy:
+      fail-fast: false
+      matrix:
+        track: [infrastructure, application, security, recovery]
+    if: github.ref == 'refs/heads/codex/staging-minio-livekit-reconciliation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      INFRA_SHA: d5af7f0a9a13a4a348ae13e467bc2a3c7bd866d1
+      COMBINED_SHA: 1f2e5984fda5b675b057a6b0eb4a61c67c436c9a
+      ROLLBACK_SHA: a5c62935b85d217725e6d594372dddb333fb420c
+      DECEMBER_SHA: fbfb437ae16f023a9166f92857861318e1320c53
+      MONGO_FIXTURE: docker.io/library/mongo@sha256:1f995ad6fdb93244a1addab1b58f934a0bc2f5643c38e02f5e9d7f0c7d227a7b
+      NGINX_FIXTURE: docker.io/library/nginx@sha256:0dcc88822d45581e65ae329f8be769762bf628d3b2bb7d2a077d4aa5c98b30e3
+      NODE_FIXTURE: docker.io/library/node@sha256:d08621e478133b0492bd661ceee5d13a22b8c55297f3dbbb57f1c15d0c214942
+      BUN_FIXTURE: docker.io/imbios/bun-node@sha256:8ac5db6dbf294ef1400e0bc643270622a73564bc56d32f7263e989e8c1e6a7fa
+      PYTHONDONTWRITEBYTECODE: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Checkout workflow
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: workflow
+
+      - name: Checkout combined application
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.COMBINED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: combined
+
+      - name: Checkout restricted rollback application
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.ROLLBACK_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: rollback
+
+      - name: Verify pinned sources
+        shell: bash
+        run: |
+          test "$(git -C workflow rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C workflow merge-base --is-ancestor "$INFRA_SHA" HEAD
+          git -C workflow diff --exit-code "$INFRA_SHA" HEAD -- circles
+          git -C workflow worktree add --detach "$RUNNER_TEMP/frozen-infra" "$INFRA_SHA"
+          for pair in "$RUNNER_TEMP/frozen-infra:$INFRA_SHA" "combined:$COMBINED_SHA" "rollback:$ROLLBACK_SHA"; do
+            tree="${pair%:*}"
+            test "$(git -C "$tree" rev-parse HEAD)" = "${pair##*:}"
+            test -z "$(git -C "$tree" status --porcelain --untracked-files=all)"
+          done
+
+      - name: Verify approved MinIO availability
+        if: matrix.track == 'recovery'
+        shell: bash
+        env:
+          CI_MINIO_IMAGE: ${{ vars.KAMOONI_CI_MINIO_IMAGE }}
+        run: |
+          if ! platform_ref="$(python3 -B workflow/.github/scripts/staging-reconciliation-ci.py prepare-minio)"; then
+            echo '::error::BLOCKED — approved exact amd64 MinIO fixture unavailable or unverifiable.'
+            echo '### BLOCKED — full storage, recovery and rollback verification' >> "$GITHUB_STEP_SUMMARY"
+            echo 'The approved exact amd64 MinIO image could not be obtained or verified. The rehearsal did not run.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          printf 'CI_MINIO_PLATFORM_REF=%s\n' "$platform_ref" >> "$GITHUB_ENV"
+
+      - name: Set up Node
+        if: matrix.track == 'application' || matrix.track == 'recovery'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20.19.5'
+
+      - name: Set up Bun
+        if: matrix.track != 'infrastructure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.3.1'
+
+      - name: Infrastructure, signed evidence and production isolation
+        if: matrix.track == 'infrastructure'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/frozen-infra/circles"
+          for suite in scripts/staging_release.test.py scripts/validate-staging-*.test.py scripts/verify-staging-*.test.py; do
+            python3 -B "$suite"
+          done
+          for suite in deploy-staging-safety staging-onboarding-control rollback-staging-capture-0013e90a check-production-staging-isolation; do
+            bash "scripts/$suite.test.sh"
+          done
+          bash scripts/test-staging-capture-rollback-config.sh
+          ./scripts/check-production-staging-isolation.sh
+
+      - name: Compose, credential isolation and stopped meeting containers
+        if: matrix.track == 'infrastructure'
+        shell: bash
+        env:
+          STAGING_TEST_ORPHANS: '1'
+          DOCKER_CONTEXT: default
+        run: |
+          test "$(docker context inspect default --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
+          docker pull --platform linux/amd64 "$NGINX_FIXTURE"
+          docker tag "$NGINX_FIXTURE" nginx:1.28-alpine
+          for app in combined rollback; do
+            bash "$RUNNER_TEMP/frozen-infra/circles/scripts/test-staging-compose-config.sh" "$GITHUB_WORKSPACE/$app/circles"
+          done
+
+      - name: Scan outgoing commit ranges for secrets
+        if: matrix.track == 'security'
+        shell: bash
+        run: |
+          tools="$(mktemp -d "$RUNNER_TEMP/scanner.XXXXXX")"
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3             https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tools/scanner.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tools/scanner.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/scanner.tar.gz" -C "$tools" gitleaks
+          # The only prior directory-scan finding was an unchanged synthetic HMAC fixture.
+          # Scan additions without a rule or path exclusion.
+          "$tools/gitleaks" git --no-banner --redact=100 --log-opts="$(git -C workflow rev-parse "$INFRA_SHA^")..$GITHUB_SHA" workflow
+          for app in combined rollback; do
+            "$tools/gitleaks" git --no-banner --redact=100 --log-opts="$DECEMBER_SHA..HEAD" "$app"
+          done
+
+      - name: Compare dependency advisories with the frozen baselines
+        if: matrix.track == 'security'
+        shell: bash
+        run: python3 -B workflow/.github/scripts/staging-reconciliation-ci.py audit
+
+      - name: Install dependencies and run pinned application security tests
+        if: matrix.track == 'application'
+        shell: bash
+        env:
+          IS_BUILD: 'true'
+          MONGODB_URI: mongodb://127.0.0.1:1/?directConnection=true&serverSelectionTimeoutMS=100
+          CIRCLES_MONGODB_DATABASE: circles_stage1a_test_circle_privacy_ci
+          CIRCLES_URL: http://127.0.0.1:1
+          MINIO_HOST: '127.0.0.1'
+          MINIO_PORT: '1'
+          REPOSITORY_BACKEND_ENABLED: 'false'
+          REPOSITORY_MAINTENANCE_ENABLED: 'false'
+        run: |
+          for app in combined rollback; do
+            (
+              cd "$app/circles"
+              ./scripts/check-production-staging-isolation.sh
+              bun install --frozen-lockfile
+              bun test scripts/verification-attachment-migration-helpers.test.ts src/lib/data/verification-attachment-routes.test.ts
+              for suite in src/lib/data/{verification-attachment-privacy,private-media,secret-media-call-graph}.test.ts; do
+                bun "$suite"
+              done
+              bun test 'src/app/private-media/[mediaId]/route.test.ts' src/app/api/access/route.test.ts                 'src/app/circles/[handle]/circle-route-access.test.ts' src/lib/data/circle-visibility-policy.test.ts                 src/lib/data/circle-media-storage.test.ts src/lib/data/post-upload-rollback.test.ts
+              if [[ "$app" == combined ]]; then
+                for suite in src/lib/data/repository-*.test.ts src/app/api/cron/repository-maintenance/handler.test.ts \
+                  'src/app/circles/[handle]/repository/page.test.tsx'; do
+                  bun test "$suite"
+                done
+                # The upload suite uses Node's mock API and Request cancellation semantics.
+                node --import tsx --test 'src/app/api/repository/[circleId]/upload/handler.test.ts'
+              fi
+              test -z "$(git status --porcelain --untracked-files=all)"
+            )
+          done
+
+      - name: Install fixture application dependencies
+        if: matrix.track == 'recovery'
+        shell: bash
+        working-directory: combined/circles
+        run: |
+          bun install --frozen-lockfile
+          test -z "$(git status --porcelain --untracked-files=all)"
+
+      - name: Build both pinned staging-role images locally
+        if: matrix.track == 'application' || matrix.track == 'recovery'
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          for pair in "combined:$COMBINED_SHA" "rollback:$ROLLBACK_SHA"; do
+            app="${pair%:*}"
+            sha="${pair##*:}"
+            context="$(mktemp -d "$RUNNER_TEMP/app-build.XXXXXX")"
+            git -C "$app" archive "$sha:circles" | tar -xf - -C "$context"
+            python3 - "$context/Dockerfile" <<'PYTHON'
+          import os
+          from pathlib import Path
+          import sys
+
+          dockerfile = Path(sys.argv[1])
+          source = dockerfile.read_text()
+          for tag, variable in (("imbios/bun-node:1.3.1-20.19.5-slim", "BUN_FIXTURE"),
+                                ("node:20.19.5-bookworm-slim", "NODE_FIXTURE")):
+              instruction = f"FROM {tag} "
+              if source.count(instruction) != 1:
+                  raise SystemExit("Frozen Dockerfile base instruction changed")
+              source = source.replace(instruction, f"FROM {os.environ[variable]} ")
+          dockerfile.write_text(source)
+          PYTHON
+            docker build --platform linux/amd64 --pull               --build-arg KAMOONI_DEPLOYMENT_ROLE=staging --build-arg "GIT_SHA=$sha"               --label "kamooni.local.6dd=$sha" -t "kamooni-6dd:${sha:0:8}" "$context"
+            docker run --rm --pull=never --network none --entrypoint /bin/sh "kamooni-6dd:${sha:0:8}"               -ec 'grep -Fx "gitSha=$1" /app/VERSION; grep -Fx staging /app/.kamooni-deployment-role' _ "$sha"
+          done
+
+      - name: Recover disposable data and switch between pinned images
+        if: matrix.track == 'recovery'
+        shell: bash
+        run: |
+          docker pull --platform linux/amd64 "$MONGO_FIXTURE"
+          docker pull --platform linux/amd64 "$NGINX_FIXTURE"
+          docker tag "$NGINX_FIXTURE" nginx:1.28-alpine
+          docker pull --platform linux/amd64 "$NODE_FIXTURE"
+          docker tag "$NODE_FIXTURE" node:20.19.5-bookworm-slim
+          tools="$(mktemp -d "$RUNNER_TEMP/recovery-tools.XXXXXX")"
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3             https://github.com/minio/mc/releases/download/RELEASE.2025-08-13T08-35-41Z/mc.linux-amd64.RELEASE.2025-08-13T08-35-41Z -o "$tools/mc"
+          echo "01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891  $tools/mc" | sha256sum -c -
+          chmod 755 "$tools/mc"
+          python3 -m venv "$tools/venv"
+          "$tools/venv/bin/pip" install 'cryptography==45.0.7'
+          PATH="$tools:$PATH" "$tools/venv/bin/python" -B workflow/.github/scripts/staging-reconciliation-ci.py rehearse
+          echo '### PASS — disposable storage, recovery and restricted rollback' >> "$GITHUB_STEP_SUMMARY"
