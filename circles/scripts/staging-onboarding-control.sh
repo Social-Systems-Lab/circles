@@ -50,15 +50,25 @@ GIT_SHA="$(git -C "$STAGING_TARGET_REPO_DIR" rev-parse HEAD)"
 STAGING_IMAGE_TAG="$(git -C "$STAGING_TARGET_REPO_DIR" rev-parse --short=8 HEAD)"
 BUILD_TIME="operator-control"
 export GIT_SHA STAGING_IMAGE_TAG BUILD_TIME STAGING_INFRA_APP_DIR STAGING_TARGET_APP_DIR
+export STAGING_MINIO_ROOT_FILE=/home/ubuntu/.config/kamooni-staging/minio-root.env
 
+python3 -B "$STAGING_INFRA_APP_DIR/scripts/validate-staging-environment.py" env-file "$ENV_FILE"
+export COMPOSE_PROFILES="" COMPOSE_REMOVE_ORPHANS=false
 base_compose=(docker compose --project-name "$PROJECT_NAME" --project-directory "$STAGING_TARGET_APP_DIR" --env-file "$ENV_FILE" -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$STAGING_COMPOSE_FILE")
 ops_compose=("${base_compose[@]}" -f "$OPS_COMPOSE_FILE")
+
+validate_operator_model() {
+    "$@" --profile "*" config --format json | python3 "$SCRIPT_DIR/validate-staging-compose.py" --minio-ops
+}
+validate_operator_model "${ops_compose[@]}"
 
 require_activation_file() {
     [[ -f "$ACTIVATION_ENV_FILE" && ! -L "$ACTIVATION_ENV_FILE" ]] || { echo "Error: approved activation environment file is missing or is a symlink." >&2; exit 1; }
     mode="$(stat -c '%a' "$ACTIVATION_ENV_FILE")"
     [[ "$mode" == "600" ]] || { echo "Error: activation environment file mode must be 600." >&2; exit 1; }
     python3 "$STAGING_INFRA_APP_DIR/scripts/validate-staging-activation.py" env-file "$ACTIVATION_ENV_FILE"
+    ops_activation_compose=(docker compose --project-name "$PROJECT_NAME" --project-directory "$STAGING_TARGET_APP_DIR" --env-file "$ENV_FILE" --env-file "$ACTIVATION_ENV_FILE" -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$STAGING_COMPOSE_FILE" -f "$OPS_COMPOSE_FILE")
+    validate_operator_model "${ops_activation_compose[@]}"
 }
 
 require_operator_verifier() {
@@ -77,7 +87,7 @@ run_ops() {
 
 run_ops_with_activation() {
     require_activation_file
-    docker compose --project-name "$PROJECT_NAME" --project-directory "$STAGING_TARGET_APP_DIR" --env-file "$ENV_FILE" --env-file "$ACTIVATION_ENV_FILE" -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$STAGING_COMPOSE_FILE" -f "$OPS_COMPOSE_FILE" run --rm --no-deps registration_ops "$@"
+    "${ops_activation_compose[@]}" run --rm --no-deps registration_ops "$@"
 }
 
 activation_value() {
@@ -243,7 +253,7 @@ case "$command_name" in
             verify_internal_application activation "$deployment_id" || { echo "Error: running activation application verification failed." >&2; exit 1; }
             verify_running_mailpit || { echo "Error: running Mailpit safety verification failed." >&2; exit 1; }
             verify_external_application || { echo "Error: external activation application verification failed." >&2; exit 1; }
-            printf '%s\n' "$operator_token" | docker compose --project-name "$PROJECT_NAME" --project-directory "$STAGING_TARGET_APP_DIR" --env-file "$ENV_FILE" --env-file "$ACTIVATION_ENV_FILE" -f "$STAGING_TARGET_APP_DIR/docker-compose.yml" -f "$STAGING_COMPOSE_FILE" -f "$OPS_COMPOSE_FILE" run --rm --no-deps -T -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" registration_ops route-set --expected "$expected" --to "$target" --deployment-id "$deployment_id" --actor "$actor" --confirm SET_REGISTRATION_ROUTE
+            printf '%s\n' "$operator_token" | "${ops_activation_compose[@]}" run --rm --no-deps -T -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" registration_ops route-set --expected "$expected" --to "$target" --deployment-id "$deployment_id" --actor "$actor" --confirm SET_REGISTRATION_ROUTE
         else
             printf '%s\n' "$operator_token" | "${ops_compose[@]}" run --rm --no-deps -T -e REGISTRATION_ROUTING_OPERATOR_TOKEN_SHA256="$operator_hash" registration_ops route-set --expected "$expected" --to "$target" --deployment-id "$deployment_id" --actor "$actor" --confirm SET_REGISTRATION_ROUTE
         fi

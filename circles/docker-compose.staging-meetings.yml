@@ -1,0 +1,48 @@
+# Pilot only. Never include this overlay in a Repository migration.
+services:
+    circles:
+        environment:
+            KAMOONI_MEETINGS_ENABLED: ${KAMOONI_MEETINGS_ENABLED:-false}
+            KAMOONI_MEETING_BRIDGE: ${KAMOONI_MEETING_BRIDGE:-}
+
+    meeting-gateway:
+        profiles: ["meetings"]
+        build:
+            context: ${STAGING_TARGET_APP_DIR:?}/scripts/livekit-local
+            dockerfile: Dockerfile
+        image: kamooni-staging-meetings:${STAGING_IMAGE_TAG:?}
+        environment:
+            KAMOONI_MEETINGS_ENABLED: ${KAMOONI_MEETINGS_ENABLED:-false}
+            KAMOONI_MEETING_BRIDGE: ${KAMOONI_MEETING_BRIDGE:-}
+        networks: [webnet, meeting_media]
+        volumes:
+            - ${STAGING_INFRA_APP_DIR:?}/meeting.keys:/run/secrets/meeting.keys:ro
+        depends_on: [meeting-rtc]
+        init: true
+        read_only: true
+        cap_drop: [ALL]
+        security_opt: ["no-new-privileges:true"]
+        restart: unless-stopped
+        healthcheck:
+            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+
+    meeting-rtc:
+        profiles: ["meetings"]
+        image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+        command: ["--config", "/etc/livekit.yaml"]
+        volumes:
+            - ${STAGING_INFRA_APP_DIR:?}/meeting.keys:/run/secrets/meeting.keys:ro
+            - ${STAGING_INFRA_APP_DIR:?}/livekit.staging.yaml:/etc/livekit.yaml:ro
+        ports:
+            - "7881:7881/tcp"
+            - "7882:7882/udp"
+        networks: [meeting_media]
+        read_only: true
+        security_opt: ["no-new-privileges:true"]
+        restart: unless-stopped
+
+networks:
+    meeting_media:

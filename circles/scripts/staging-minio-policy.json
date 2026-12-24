@@ -1,0 +1,64 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BucketProbes",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:HeadBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::circles",
+        "arn:aws:s3:::circles-private",
+        "arn:aws:s3:::circles-verification"
+      ]
+    },
+    {
+      "Sid": "PrivateSafetyChecks",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketPolicy",
+        "s3:GetBucketVersioning"
+      ],
+      "Resource": [
+        "arn:aws:s3:::circles-private"
+      ]
+    },
+    {
+      "Sid": "VerificationSafetyCheck",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketPolicy"
+      ],
+      "Resource": [
+        "arn:aws:s3:::circles-verification"
+      ]
+    },
+    {
+      "Sid": "ImagesAndPrivateMedia",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::circles/*",
+        "arn:aws:s3:::circles-private/circle/*",
+        "arn:aws:s3:::circles-private/conversation/*"
+      ]
+    },
+    {
+      "Sid": "VerificationAttachments",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::circles-verification/*"
+      ]
+    }
+  ]
+}

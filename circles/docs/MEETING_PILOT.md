@@ -24,6 +24,12 @@ before the first trial and monitor them during a small call.
   firewall for the approved test clients. Do not change production rules.
   There is no TURN relay yet. Restricted networks may fail to connect.
 
+## Conditions for resuming the pilot
+
+The restricted migration is meetings-disabled. Use a separately reviewed and authorized deployment path with a compatible app SHA and preserve the restricted storage and recovery gates. The pilot overlay is `docker-compose.staging-meetings.yml`. Its NGINX locations are in `nginx/meetings.staging.locations.conf`. Apply those locations and the documented rate zone only in the pilot configuration. Preserve guarded media delivery and a private gateway and signalling endpoint.
+
+Validate the full pilot configuration, including the extra `pilot_errors` checks and `pilot_check_inputs` in `scripts/staging-meeting-guards.sh`. Keep credentials independent. Under the same maintenance lock, use `pilot_require_idle` immediately before stopping a running gateway. Unknown state or active calls must abort. A successful idle check drains new hosts temporarily. Stop RTC and gateway together, and verify both are healthy before reopening ingress. A failed pilot start must close ingress and stop both services.
+
 ## Activation after separate deployment approval
 
 1. Follow the normal staging deployment guide. Preserve the existing
@@ -38,8 +44,7 @@ before the first trial and monitor them during a small call.
    `circles/meeting.keys`, a regular file owned by UID 1000 with mode 0600.
    The gateway and media server mount the file read-only. Next only receives
    the bridge credential.
-3. Use the standard `scripts/deploy-staging.sh <remote-branch> <full-sha>`
-   procedure. It checks the rendered environment and image inputs, builds
+3. Use the separately reviewed pilot deployment procedure. It checks the rendered environment and image inputs, builds
    before stopping anything and refuses a busy gateway. An idle gateway
    temporarily stops accepting new hosts during the deployment. Readiness
    checks both LiveKit and the private Next identity handler. Verify
@@ -53,9 +58,7 @@ before the first trial and monitor them during a small call.
 
 ## Stopping the pilot
 
-Wait for calls to finish. Disable the flag, remove its bridge value and
-redeploy with the reviewed infrastructure and a compatible target. The
-deployment stops both optional services. Remove the pilot firewall exceptions.
+Wait for calls to finish. Use the authorized pilot procedure to disable the flag, remove the bridge and stop both optional services. Remove the pilot firewall exceptions.
 Keep existing database and storage volumes. Use the recorded previous SHA
 and normal staging recovery procedure if the app also needs a rollback.
 Do not delete event data to turn the pilot off.

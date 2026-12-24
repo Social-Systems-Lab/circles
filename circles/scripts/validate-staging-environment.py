@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -82,6 +83,8 @@ def parse_env(path: Path) -> dict[str, str]:
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
+        if key in values and (key.startswith("KAMOONI_MEETING") or key in {"COMPOSE_PROFILES", "COMPOSE_REMOVE_ORPHANS"}):
+            fail(["duplicate meeting, profile or orphan removal setting"])
         values[key] = value
     return values
 
@@ -91,8 +94,8 @@ def validate_mongodb_uri(uri: str, username: str, password: str) -> list[str]:
     try:
         parsed = urlsplit(uri)
         port = parsed.port
-    except ValueError as error:
-        return [f"MONGODB_URI is malformed: {error}"]
+    except ValueError:
+        return ["MONGODB_URI is malformed"]
     if parsed.scheme != "mongodb":
         errors.append("MONGODB_URI scheme must be exactly mongodb")
     if parsed.hostname != "db":
@@ -113,8 +116,28 @@ def validate_mongodb_uri(uri: str, username: str, password: str) -> list[str]:
     return errors
 
 
+def repeated_secret(value: str) -> bool:
+    return any(value == value[:size] * (64 // size) for size in (1, 2, 4, 8, 16))
+
+
+def valid_meeting_bridge(value: str) -> bool:
+    return bool(re.fullmatch(r"[a-f0-9]{64}", value)) and not repeated_secret(value)
+
+
 def validate(values: dict[str, str], *, require_forced_empty: bool = False) -> None:
     errors: list[str] = []
+    for source in (values, os.environ):
+        if source.get("COMPOSE_REMOVE_ORPHANS", "") not in {"", "false"}:
+            errors.append("COMPOSE_REMOVE_ORPHANS must be unset, empty or false")
+        if (source.get("KAMOONI_MEETINGS_ENABLED", "false") != "false"
+                or source.get("KAMOONI_MEETING_BRIDGE", "") or source.get("COMPOSE_PROFILES", "")
+                or source.get("KAMOONI_MAP_MEETING", "")
+                or any(k.startswith("KAMOONI_MEETING_") and v for k, v in source.items())):
+            errors.append("meeting configuration and inherited profiles are forbidden during migration")
+    for name, expected in {"APP_DIR": "/circles", "ONBOARDING_USERS_DIR": "/circles/users",
+                           "CIRCLES_LOCAL_AUTH_DIR": "false", "IS_BUILD": "false"}.items():
+        if values.get(name, expected) != expected:
+            errors.append("unsafe staging identity or runtime configuration")
     if require_forced_empty:
         for key in REQUIRED_DISABLED:
             if values.get(key, "").lower() != "false":
@@ -126,18 +149,11 @@ def validate(values: dict[str, str], *, require_forced_empty: bool = False) -> N
         elif PLACEHOLDER.search(value):
             errors.append(f"{key} contains placeholder text")
 
-    meetings = values.get("KAMOONI_MEETINGS_ENABLED", "false")
-    if meetings not in {"true", "false"}:
-        errors.append("KAMOONI_MEETINGS_ENABLED must be true or false")
-    bridge = values.get("KAMOONI_MEETING_BRIDGE", "")
-    if meetings == "true" and not re.fullmatch(r"[a-f0-9]{64}", bridge):
-        errors.append("meetings require a dedicated 64-character lowercase hex bridge secret")
-    secret_keys = (*SECRET_KEYS, "KAMOONI_MEETING_BRIDGE") if bridge else SECRET_KEYS
-    for key in secret_keys:
+    for key in SECRET_KEYS:
         value = values.get(key, "")
         if value and not GENERATED_SECRET.fullmatch(value):
             errors.append(f"{key} must be exactly 64 hexadecimal characters")
-        elif value and any(value == value[:size] * (64 // size) for size in range(1, 17) if 64 % size == 0):
+        elif value and repeated_secret(value):
             errors.append(f"{key} must not be a repeated low-entropy pattern")
 
     for key in ("MONGO_ROOT_USERNAME", "MINIO_ROOT_USERNAME"):
@@ -146,7 +162,7 @@ def validate(values: dict[str, str], *, require_forced_empty: bool = False) -> N
             errors.append(f"{key} must be at least 12 characters")
 
     seen: dict[str, str] = {}
-    for key in secret_keys:
+    for key in SECRET_KEYS:
         value = values.get(key, "")
         if not value:
             continue

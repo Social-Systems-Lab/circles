@@ -29,6 +29,7 @@ yarn-error.log*
 .env
 .env*.local
 .env.staging
+minio-root.env
 meeting.keys
 .env.staging.activation
 .registration-routing-operator.sha256

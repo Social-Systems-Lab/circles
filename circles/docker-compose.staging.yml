@@ -16,8 +16,12 @@ services:
             HOSTNAME: "0.0.0.0"
             PORT: "3000"
             NODE_ENV: production
-            KAMOONI_MEETINGS_ENABLED: ${KAMOONI_MEETINGS_ENABLED:-false}
-            KAMOONI_MEETING_BRIDGE: ${KAMOONI_MEETING_BRIDGE:-}
+            APP_DIR: /circles
+            CIRCLES_LOCAL_AUTH_DIR: "false"
+            ONBOARDING_USERS_DIR: /circles/users
+            IS_BUILD: "false"
+            KAMOONI_MEETINGS_ENABLED: "false"
+            KAMOONI_MEETING_BRIDGE: ""
             CIRCLES_URL: https://staging.kamooni.org
             NEXT_PUBLIC_APP_URL: https://staging.kamooni.org
             NEXT_PUBLIC_SITE_URL: https://staging.kamooni.org
@@ -27,12 +31,19 @@ services:
             PAYMENTS_ENABLED: "false"
             CIRCLES_HOST: circles
             CIRCLES_PORT: "3000"
+            # Migration invariant, including when flags are present in the host or env file.
+            REPOSITORY_BACKEND_ENABLED: "false"
+            REPOSITORY_MAINTENANCE_ENABLED: "false"
+            CIRCLES_MONGODB_DATABASE: circles
             MONGO_HOST: db
             MONGO_PORT: "27017"
             MINIO_HOST: minio
             MINIO_PORT: "9000"
             MINIO_BUCKET: circles
             MINIO_PRIVATE_BUCKET: circles-private
+            MINIO_VERIFICATION_BUCKET: circles-verification
+            MINIO_ROOT_USERNAME: ${MINIO_ROOT_USERNAME:?restricted application access key required}
+            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?restricted application secret required}
             EMAIL_TRANSPORT: mailpit
             MAILPIT_SMTP_HOST: mailpit
             MAILPIT_SMTP_PORT: "1025"
@@ -67,45 +78,6 @@ services:
         networks:
             - webnet
             - mailpit_internal
-        restart: unless-stopped
-
-    meeting-gateway:
-        profiles: ["meetings"]
-        build:
-            context: ${STAGING_TARGET_APP_DIR:?}/scripts/livekit-local
-            dockerfile: Dockerfile
-        image: kamooni-staging-meetings:${STAGING_IMAGE_TAG:?}
-        environment:
-            KAMOONI_MEETINGS_ENABLED: ${KAMOONI_MEETINGS_ENABLED:-false}
-            KAMOONI_MEETING_BRIDGE: ${KAMOONI_MEETING_BRIDGE:-}
-        networks: [webnet, meeting_media]
-        volumes:
-            - ${STAGING_INFRA_APP_DIR:?}/meeting.keys:/run/secrets/meeting.keys:ro
-        depends_on: [meeting-rtc]
-        init: true
-        read_only: true
-        cap_drop: [ALL]
-        security_opt: ["no-new-privileges:true"]
-        restart: unless-stopped
-        healthcheck:
-            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-            interval: 10s
-            timeout: 5s
-            retries: 5
-
-    meeting-rtc:
-        profiles: ["meetings"]
-        image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
-        command: ["--config", "/etc/livekit.yaml"]
-        volumes:
-            - ${STAGING_INFRA_APP_DIR:?}/meeting.keys:/run/secrets/meeting.keys:ro
-            - ${STAGING_INFRA_APP_DIR:?}/livekit.staging.yaml:/etc/livekit.yaml:ro
-        ports:
-            - "7881:7881/tcp"
-            - "7882:7882/udp"
-        networks: [meeting_media]
-        read_only: true
-        security_opt: ["no-new-privileges:true"]
         restart: unless-stopped
 
     mailpit:
@@ -152,30 +124,28 @@ services:
         restart: unless-stopped
 
     db:
-        env_file: !override
-            - ${STAGING_INFRA_APP_DIR}/.env.staging
-        environment:
-            KAMOONI_MEETING_BRIDGE: ""
+        image: mongo:7.0
+        pull_policy: never
+        env_file: !override []
         ports: !override []
         expose:
             - "27017"
         restart: unless-stopped
 
     minio:
+        image: minio/minio:latest
+        pull_policy: never
+        # Never interpolate the base application's legacy keys as server credentials.
+        environment: !reset {}
         env_file: !override
-            - ${STAGING_INFRA_APP_DIR}/.env.staging
-        environment:
-            KAMOONI_MEETING_BRIDGE: ""
+            - ${STAGING_MINIO_ROOT_FILE:-/home/ubuntu/.config/kamooni-staging/minio-root.env}
         ports: !override []
         expose:
             - "9000"
         restart: unless-stopped
 
     nginx:
-        env_file: !override
-            - ${STAGING_INFRA_APP_DIR}/.env.staging
-        environment:
-            KAMOONI_MEETING_BRIDGE: ""
+        env_file: !override []
         volumes: !override
             - ${STAGING_INFRA_APP_DIR}/nginx/nginx.staging.conf:/etc/nginx/nginx.conf:ro
             - /etc/letsencrypt:/etc/letsencrypt:ro
@@ -192,13 +162,14 @@ services:
 
     cron:
         profiles: ["cron"]
-        env_file: !override
-            - ${STAGING_INFRA_APP_DIR}/.env.staging
         environment:
-            KAMOONI_MEETING_BRIDGE: ""
+            CRON_SECRET: ${CRON_SECRET:?staging cron secret is required}
+        env_file: !override []
 
     watchtower:
         profiles: ["watchtower"]
+        # Docker API access would expose every service environment.
+        volumes: !override []
         networks: !override
             - webnet
 
@@ -210,17 +181,11 @@ services:
 
     postgres:
         profiles: ["matrix"]
-        env_file: !override
-            - ${STAGING_INFRA_APP_DIR}/.env.staging
-        environment:
-            KAMOONI_MEETING_BRIDGE: ""
+        env_file: !override []
 
     synapse:
         profiles: ["matrix"]
-        env_file: !override
-            - ${STAGING_INFRA_APP_DIR}/.env.staging
-        environment:
-            KAMOONI_MEETING_BRIDGE: ""
+        env_file: !override []
         ports: !override []
 
 volumes: !override
@@ -234,7 +199,6 @@ volumes: !override
 
 networks:
     webnet:
-    meeting_media:
     mailpit_internal:
         internal: true
     mailpit_ui_loopback:

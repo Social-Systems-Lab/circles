@@ -31,6 +31,12 @@ ENV_FILE="$INFRA_APP_DIR/.env.staging"
 
 exec 9>"$LOCK_FILE"
 flock -x 9
+# The pinned historical override promotes the app keys to server root.
+if grep -Fq STAGING_MINIO_ROOT_FILE "$INFRA_APP_DIR/docker-compose.staging.yml" ||
+    [[ -e /home/ubuntu/.config/kamooni-staging/minio-root.env || -n "${STAGING_MINIO_ROOT_FILE:-}" ]]; then
+    echo "Refusing legacy capture rollback with split MinIO credentials." >&2
+    exit 1
+fi
 
 fail() { echo "Error: $*" >&2; exit 1; }
 [[ "$INFRA_REPO_DIR" == "$EXPECTED_INFRA_REPO_DIR" ]] || fail "staging infrastructure must be at $EXPECTED_INFRA_REPO_DIR."
