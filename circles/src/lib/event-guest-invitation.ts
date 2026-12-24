@@ -6,7 +6,7 @@ export const GUEST_INVITATION_PATH = "/event-invitations";
 export const GUEST_INVITATION_TOKEN = /^[a-f0-9]{64}$/;
 
 type GuestMeeting = Partial<
-    Pick<EventDisplay, "_id" | "stage" | "occurrenceId" | "isOccurrenceCancelled" | "kamooniMeeting">
+    Pick<EventDisplay, "_id" | "stage" | "occurrenceId" | "isOccurrenceCancelled" | "kamooniMeeting" | "allowMeetingGuests" | "visibility">
 >;
 export type GuestInvitationPreview = GuestMeeting &
     Pick<

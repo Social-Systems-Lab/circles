@@ -334,9 +334,26 @@ export default function EventDetail({
             </>
         );
     };
+    const roomOpen = Boolean(joinState?.isEnabled && videoHref);
+    const inviteLinkButton = (
+        <Button
+            type="button"
+            variant={canInvite && !roomOpen && event.visibility !== "private" ? "default" : "outline"}
+            onClick={() => copyLink(invitePath, "invite")}
+        >
+            {copied === "invite" ? <Check className="mr-2 h-4 w-4" /> : <Copy className="mr-2 h-4 w-4" />}
+            {copied === "invite" ? "Invite link copied" : "Copy invite link"}
+        </Button>
+    );
     const videoEntry = open && videoHref && joinState && (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Button asChild className="grow bg-emerald-800 text-white hover:bg-emerald-900 sm:grow-0">
+            <Button
+                asChild
+                variant={roomOpen ? "default" : "outline"}
+                className={
+                    roomOpen ? "grow bg-emerald-800 text-white hover:bg-emerald-900 sm:grow-0" : "grow sm:grow-0"
+                }
+            >
                 {joinState.internal ? (
                     <Link href={videoHref} prefetch={false}>
                         <Video className="mr-2 h-4 w-4" />
@@ -359,7 +376,7 @@ export default function EventDetail({
                 <span className="ml-2 hidden sm:inline">{copied === "video" ? "Copied" : "Copy video link"}</span>
             </Button>
             {joinState.internal && !joinState.isEnabled && (
-                <span className="text-sm text-slate-600">{joinState.title}</span>
+                <span className="text-xs text-slate-600">{joinState.title}</span>
             )}
         </div>
     );
@@ -696,10 +713,15 @@ export default function EventDetail({
     }
 
     return (
-        <div className="space-y-5">
+        <div
+            ref={heading}
+            id="event-rsvp"
+            tabIndex={-1}
+            className="scroll-mt-24 space-y-4 focus:outline-none md:scroll-mt-28"
+        >
             {/* Cover image */}
             {event.images && event.images.length > 0 && (
-                <div className="relative h-32 w-full md:h-52">
+                <div className="relative h-32 w-full md:h-56">
                     <ImageCarousel
                         images={images}
                         options={{ loop: images.length > 1 }}
@@ -713,7 +735,7 @@ export default function EventDetail({
             )}
 
             {/* Header */}
-            <div ref={heading} id="event-rsvp" tabIndex={-1} className="flex min-w-0 scroll-mt-24 flex-col gap-3">
+            <div className="flex min-w-0 flex-col gap-4">
                 <div>
                     {/* Happening now / upcoming label */}
                     {!isCancelled && start && endsAt && now >= start && now <= endsAt && (
@@ -723,7 +745,7 @@ export default function EventDetail({
                         <div className="mb-1 text-sm font-medium text-blue-600">Upcoming</div>
                     )}
                     {isCancelled && <div className="mb-1 text-sm font-semibold text-red-700">Cancelled</div>}
-                    <h1 className="break-words text-2xl font-bold tracking-tight md:text-3xl">{event.title}</h1>
+                    <h1 className="!my-1 break-words text-2xl font-bold tracking-tight md:text-3xl">{event.title}</h1>
                     <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                         {startFmt && (
                             <span className="inline-flex items-center gap-1">
@@ -767,43 +789,78 @@ export default function EventDetail({
                     </div>
                 </div>
                 {open && (
-                    <section className="space-y-4 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4">
-                        {videoEntry}
+                    <section className="space-y-3 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4">
+                        {roomOpen && videoEntry}
+                        {canInvite && (
+                            <div className="space-y-2">
+                                <div className="flex flex-wrap gap-2">
+                                    {inviteLinkButton}
+                                    {isRecurringOccurrence ? (
+                                        <Button variant="outline" onClick={() => setOccurrenceInviteModalOpen(true)}>
+                                            Invite to this meeting
+                                        </Button>
+                                    ) : (
+                                        <Button variant="outline" onClick={() => setInviteModalOpen(true)}>
+                                            Invite
+                                        </Button>
+                                    )}
+                                </div>
+                                <p className="text-xs text-slate-600">
+                                    {event.visibility === "private"
+                                        ? "Invite people first. A link alone doesn’t grant access."
+                                        : event.allowMeetingGuests && joinState?.internal
+                                          ? "Share the invite link for RSVPs. Guests can use the video link without an account if the circle is public."
+                                          : "Share the invite link so people can sign in and RSVP."}
+                                </p>
+                            </div>
+                        )}
                         <div>
-                            <h2 className="mb-2 text-base font-semibold">
-                                {attending
-                                    ? "You’re on the list"
-                                    : event.userRsvpStatus === "waitlist"
-                                      ? "You’re on the waitlist"
-                                      : isRecurringOccurrence
-                                        ? "Will you attend this meeting?"
-                                        : event.recurrence
-                                          ? "Will you attend this series?"
-                                          : "Will you attend?"}
-                            </h2>
-                            <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
-                            <p className="mt-2 text-sm text-slate-600">
+                            {attending || isAuthor ? (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <strong className="inline-flex items-center gap-1.5 text-emerald-900">
+                                        <Check size={17} />
+                                        {attending ? "You’re on the list" : "You’re organizing this event"}
+                                    </strong>
+                                    <details className="open:w-full">
+                                        <summary className="cursor-pointer text-sm font-medium text-emerald-900 underline underline-offset-2">
+                                            {attending ? "Change response" : "Your RSVP"}
+                                        </summary>
+                                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                                            {renderRsvpControls()}
+                                        </div>
+                                    </details>
+                                </div>
+                            ) : (
+                                <>
+                                    <h2 className="!mb-2 !mt-0 !text-lg font-semibold">
+                                        {event.userRsvpStatus === "waitlist"
+                                            ? "You’re on the waitlist"
+                                            : isRecurringOccurrence
+                                              ? "Will you attend this meeting?"
+                                              : event.recurrence
+                                                ? "Will you attend this series?"
+                                                : "Will you attend?"}
+                                    </h2>
+                                    <div className="flex flex-wrap items-center gap-2">{renderRsvpControls()}</div>
+                                </>
+                            )}
+                            <p className="!mb-0 !mt-2 text-sm text-slate-600">
                                 {attendeeCount} attending{isRecurringOccurrence ? " · This date only" : ""}
                                 {!event.allDay && start && start > now && (event.isVirtual || event.isHybrid) && (
                                     <>
-                                        {" "}
-                                        ·{" "}
-                                        {attending
+                                        {" · "}
+                                        {attending ||
+                                        (isAuthor &&
+                                            event.userRsvpStatus === "none" &&
+                                            event.userInvitationStatus !== "declined")
                                             ? "We’ll send a reminder to your verified email 10 minutes before the meeting."
                                             : "Choose “I’ll attend” for a 10-minute reminder by email."}
                                     </>
                                 )}
                             </p>
                         </div>
+                        {!roomOpen && videoEntry}
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-emerald-100 pt-3 text-sm font-medium text-emerald-900">
-                            <button
-                                type="button"
-                                className="inline-flex items-center gap-1.5 hover:underline"
-                                onClick={() => copyLink(invitePath, "invite")}
-                            >
-                                {copied === "invite" ? <Check size={16} /> : <Copy size={16} />}
-                                {copied === "invite" ? "Invite link copied" : "Copy invite link"}
-                            </button>
                             <a
                                 className="inline-flex items-center gap-1.5 hover:underline"
                                 href={googleCalendarUrl(event, meetingOrigin)}
@@ -821,16 +878,17 @@ export default function EventDetail({
                                     <Download size={16} /> Download calendar file (.ics)
                                 </a>
                             )}
+                            {!canInvite && event.visibility !== "private" && (
+                                <button
+                                    type="button"
+                                    className="inline-flex items-center gap-1.5 hover:underline"
+                                    onClick={() => copyLink(invitePath, "invite")}
+                                >
+                                    {copied === "invite" ? <Check size={16} /> : <Copy size={16} />}
+                                    {copied === "invite" ? "Invite link copied" : "Copy invite link"}
+                                </button>
+                            )}
                         </div>
-                        {canInvite && (
-                            <p className="text-xs text-slate-600">
-                                {event.visibility === "private"
-                                    ? "Invite people first. A link alone doesn’t grant access."
-                                    : event.allowMeetingGuests && joinState?.internal
-                                      ? "Share the invite link for RSVPs. Guests can use the video link without an account if the circle is public."
-                                      : "Share the invite link so people can sign in and RSVP."}
-                            </p>
-                        )}
                     </section>
                 )}
                 <div className="flex flex-wrap gap-2">
@@ -854,12 +912,6 @@ export default function EventDetail({
                         >
                             Cancel this occurrence
                         </Button>
-                    )}
-                    {event.stage === "open" && canInvite && !isRecurringOccurrence && (
-                        <Button onClick={() => setInviteModalOpen(true)}>Invite</Button>
-                    )}
-                    {event.stage === "open" && canInvite && isRecurringOccurrence && !isOccurrenceCancelled && (
-                        <Button onClick={() => setOccurrenceInviteModalOpen(true)}>Invite to this meeting</Button>
                     )}
                 </div>
             </div>
@@ -1004,6 +1056,7 @@ export default function EventDetail({
             <InviteModal
                 circleHandle={circleHandle}
                 eventId={event._id!.toString()}
+                shareAction={inviteLinkButton}
                 open={isInviteModalOpen}
                 onOpenChange={setInviteModalOpen}
                 event={event}
@@ -1017,6 +1070,7 @@ export default function EventDetail({
                     seriesTitle={event.title}
                     occurrenceLabel={`${startFmt}${endFmt ? ` – ${endFmt}` : ""}`}
                     event={event}
+                    shareAction={inviteLinkButton}
                     open={isOccurrenceInviteModalOpen}
                     onOpenChange={setOccurrenceInviteModalOpen}
                 />

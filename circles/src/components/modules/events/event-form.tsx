@@ -407,7 +407,10 @@ export default function EventForm({
     };
 
     return (
-        <form className="space-y-6" onSubmit={(e) => e.preventDefault()}>
+        <form
+            className="space-y-6 [&_input]:scroll-mt-24 [&_textarea]:scroll-mt-24"
+            onSubmit={(e) => e.preventDefault()}
+        >
             {showCirclePicker && itemDetail && (
                 <div>
                     <CircleSelector
@@ -858,7 +861,12 @@ export default function EventForm({
 
                 <div className="space-y-4">
                     <div>
-                        <Label>Images</Label>
+                        <Label className="block scroll-mt-24" htmlFor="multi-image-upload-input">
+                            Cover image and gallery (optional)
+                        </Label>
+                        <p className="mb-2 text-sm text-muted-foreground">
+                            The first image is the cover. Use a landscape photo with the subject near the center.
+                        </p>
                         <MultiImageUploader
                             locale="en"
                             initialImages={event?.images || []}
@@ -878,11 +886,17 @@ export default function EventForm({
                 </div>
             </div>
 
+            {localVideo && canDirectPublish && (!event || event.stage === "draft") && (
+                <p className="text-sm text-muted-foreground">
+                    After publishing, you can copy the invite link or invite people directly.
+                </p>
+            )}
             <div className="flex flex-wrap gap-3">
                 {event?.stage === "draft" || !event ? (
                     <Button
                         type="button"
                         disabled={isPending || (!event && !canSubmitCreation) || (localSite && !selectedCircle)}
+                        variant={canDirectPublish || canSubmitForReview ? "outline" : "default"}
                         onClick={() => submitEvent("draft")}
                     >
                         {isPending ? "Saving..." : event ? "Save draft" : "Save as draft"}

@@ -90,7 +90,10 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
         const lobby = page.getByRole("link", { name: "Open video lobby", exact: true });
         await lobby.waitFor();
         assert.equal(new URL(await lobby.getAttribute("href"), url).href, link);
-        await page.getByText(/10-minute reminder by email/).first().waitFor();
+        await page
+            .getByText(/10-minute reminder by email|10 minutes before the meeting/)
+            .first()
+            .waitFor();
         const google = new URL(
             await page.getByRole("link", { name: "Add to Google Calendar" }).first().getAttribute("href"),
         );
@@ -125,6 +128,7 @@ export async function verifyCalendar({ a, b, db, req, open, click, url }) {
         await guest.locator('button[value="going"]').click();
         await guest.locator('button[value="going"][aria-pressed=true]').waitFor();
         assert.equal((await invites.findOne({ tokenHash })).status, "going");
+        if (process.env.SHOTS) await guest.screenshot({ path: process.env.SHOTS + "/mobile-email-response.png" });
         const download = guest.waitForEvent("download");
         await guest.locator("#download").click();
         const file = await download;

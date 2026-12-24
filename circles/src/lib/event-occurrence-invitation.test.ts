@@ -232,7 +232,7 @@ assert.match(notificationSource, /eventId: occurrenceId/);
 assert.match(notificationSource, /invitationMessage/);
 
 const detailSource = readFileSync("src/components/modules/events/event-detail.tsx", "utf8");
-assert.match(detailSource, />Invite to this meeting</);
+assert.match(detailSource, />\s*Invite to this meeting\s*</);
 assert.match(detailSource, /event\.stage === "open"[\s\S]*isRecurringOccurrence[\s\S]*!isOccurrenceCancelled/);
 assert.match(detailSource, /OccurrenceInviteeList/);
 assert.match(

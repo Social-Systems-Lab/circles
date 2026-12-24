@@ -59,33 +59,15 @@ export default function RsvpDialog({ open, onOpenChange, circleHandle, eventId }
             <DialogContent className="sm:max-w-[525px]">
                 <DialogHeader>
                     <DialogTitle>Confirm attendance</DialogTitle>
-                    <DialogDescription>
-                        Add an optional message and choose if you want to appear publicly in the participants list.
-                    </DialogDescription>
+                    <DialogDescription>You can change your response on the event page.</DialogDescription>
                 </DialogHeader>
 
                 <div className="space-y-4 py-2">
-                    {isPublic && (
-                        <div className="space-y-2">
-                            <Label htmlFor="rsvp-message">Public message (optional)</Label>
-                            <Textarea
-                                id="rsvp-message"
-                                value={message}
-                                onChange={(e) => setMessage(e.target.value)}
-                                placeholder="Add a short note…"
-                                maxLength={500}
-                                className="min-h-[90px]"
-                            />
-                            <div className="text-right text-xs text-muted-foreground">{message.length}/500</div>
-                        </div>
-                    )}
-
-                    <div className="flex items-center justify-between rounded-md border p-3">
+                    <div className="flex items-center justify-between gap-3 rounded-md border p-3">
                         <div className="flex flex-col">
                             <Label htmlFor="rsvp-public">Show me publicly</Label>
                             <span className="text-sm text-muted-foreground">
-                                If disabled, you will still be counted as an attendee but won&apos;t appear in the
-                                public list.
+                                Turn this off to keep your name off the public attendee list.
                             </span>
                         </div>
                         <Switch
@@ -97,9 +79,26 @@ export default function RsvpDialog({ open, onOpenChange, circleHandle, eventId }
                             }}
                         />
                     </div>
+                    {isPublic && (
+                        <details className="space-y-2">
+                            <summary className="cursor-pointer text-sm font-medium">
+                                Add a public message (optional)
+                            </summary>
+                            <Textarea
+                                id="rsvp-message"
+                                aria-label="Public message"
+                                value={message}
+                                onChange={(e) => setMessage(e.target.value)}
+                                placeholder="Add a short note…"
+                                maxLength={500}
+                                className="min-h-[90px]"
+                            />
+                            <div className="text-right text-xs text-muted-foreground">{message.length}/500</div>
+                        </details>
+                    )}
                 </div>
 
-                <DialogFooter>
+                <DialogFooter className="gap-2 sm:space-x-0">
                     <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
                         Cancel
                     </Button>

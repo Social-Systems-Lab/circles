@@ -40,6 +40,7 @@ const responseLabel = {
 } as const;
 
 type Props = {
+    shareAction?: React.ReactNode;
     circleHandle: string;
     eventId: string;
     open: boolean;
@@ -47,7 +48,7 @@ type Props = {
     event: GuestInvitationPreview & Pick<Event, "recurrence">;
 };
 
-export default function InviteModal({ circleHandle, eventId, open, onOpenChange, event }: Props) {
+export default function InviteModal({ shareAction, circleHandle, eventId, open, onOpenChange, event }: Props) {
     const { toast } = useToast();
     const [isPending, startTransition] = useTransition();
     const [selectedUsers, setSelectedUsers] = useState<InviteCandidate[]>([]);
@@ -223,13 +224,18 @@ export default function InviteModal({ circleHandle, eventId, open, onOpenChange,
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-h-[88vh] max-w-2xl overflow-y-auto">
                 <DialogHeader>
-                    <DialogTitle>Invite members</DialogTitle>
+                    <DialogTitle>Invite people</DialogTitle>
                     <DialogDescription>
                         {event.recurrence
                             ? "Open a specific meeting to invite guests by email."
-                            : "Select Kamooni members or invite guests by email."}
+                            : "Share the RSVP link, email a guest or choose members below."}
                     </DialogDescription>
                 </DialogHeader>
+                {shareAction}
+                {!event.recurrence && (
+                    <GuestInvitationForm circleHandle={circleHandle} eventId={eventId} event={event} />
+                )}
+                <div className="border-t pt-3 text-sm font-semibold">Invite Kamooni members</div>
                 {canBulkInviteCircleMembers && circleMemberCount > 0 && (
                     <div className="rounded-md border bg-muted/30 p-3">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -314,7 +320,6 @@ export default function InviteModal({ circleHandle, eventId, open, onOpenChange,
                         {isPending ? "Sending..." : "Send Invitations"}
                     </Button>
                 </DialogFooter>
-                {!event.recurrence && <GuestInvitationForm circleHandle={circleHandle} eventId={eventId} event={event} />}
                 {(invitedUsers.length > 0 || guestInvitees.length > 0) && (
                     <section aria-labelledby="event-invitees-heading" className="space-y-2">
                         <h3 id="event-invitees-heading" className="text-sm font-medium">

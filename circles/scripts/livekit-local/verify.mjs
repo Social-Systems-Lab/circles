@@ -144,7 +144,7 @@ async function open(host = false, cookie) {
         }),
     );
     if (
-        ["--calendar", "--settings", "--event-filters", "--checklist", "--attendance"].some((flag) =>
+        ["--covers", "--calendar", "--settings", "--event-filters", "--checklist", "--attendance"].some((flag) =>
             process.argv.includes(flag),
         )
     ) {

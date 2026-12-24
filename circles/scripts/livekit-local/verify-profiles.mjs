@@ -55,7 +55,7 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
             };
             await db.Circles.insertOne({
                 ...fixture,
-                ...(["--experience", "--events", "--calendar", "--settings", "--attendance", "--lobby"].some((flag) =>
+                ...(["--covers", "--experience", "--events", "--calendar", "--settings", "--attendance", "--lobby"].some((flag) =>
                     process.argv.includes(flag),
                 )
                     ? {
@@ -89,6 +89,10 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
         const a = await create("Demo Nora", 4, "#50afce");
         const b = await create("Demo Teo", 2, "#f5777e");
         console.log = log;
+        if (process.argv.includes("--covers")) {
+            const { verifyCovers } = await import("./verify-covers.mjs");
+            return await verifyCovers({ a, b, db, client, open, click, url });
+        }
         if (process.argv.includes("--experience")) {
             const { verifyExperience } = await import("./verify-experience.mjs");
             return await verifyExperience({a, b, db, open, click, shown, url, req});

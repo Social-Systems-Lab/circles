@@ -18,6 +18,7 @@ import OccurrenceInviteeList from "./occurrence-invitee-list";
 import type { GuestInvitationPreview } from "@/lib/event-guest-invitation";
 
 type Props = {
+    shareAction?: React.ReactNode;
     circleHandle: string;
     seriesId: string;
     occurrenceKey: number;
@@ -160,6 +161,12 @@ export default function OccurrenceInviteModal(props: Props) {
                     <p className="font-medium">{props.seriesTitle}</p>
                     <p className="text-sm text-muted-foreground">{props.occurrenceLabel}</p>
                 </div>
+                {props.shareAction}
+                <GuestInvitationForm
+                    circleHandle={props.circleHandle}
+                    eventId={props.occurrenceId}
+                    event={props.event}
+                />
                 <div className="space-y-2">
                     <label htmlFor="occurrence-invitation-message" className="text-sm font-medium">
                         Invitation message (optional)
@@ -223,7 +230,6 @@ export default function OccurrenceInviteModal(props: Props) {
                         {isPending ? "Sending..." : "Send invitations"}
                     </Button>
                 </DialogFooter>
-                <GuestInvitationForm circleHandle={props.circleHandle} eventId={props.occurrenceId} event={props.event} />
                 {props.open && (
                     <OccurrenceInviteeList
                         circleHandle={props.circleHandle}
