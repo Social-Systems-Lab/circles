@@ -91,8 +91,8 @@ def validate_mongodb_uri(uri: str, username: str, password: str) -> list[str]:
     try:
         parsed = urlsplit(uri)
         port = parsed.port
-    except ValueError as error:
-        return [f"MONGODB_URI is malformed: {error}"]
+    except ValueError:
+        return ["MONGODB_URI is malformed"]
     if parsed.scheme != "mongodb":
         errors.append("MONGODB_URI scheme must be exactly mongodb")
     if parsed.hostname != "db":
@@ -115,6 +115,10 @@ def validate_mongodb_uri(uri: str, username: str, password: str) -> list[str]:
 
 def validate(values: dict[str, str], *, require_forced_empty: bool = False) -> None:
     errors: list[str] = []
+    for name, expected in {"APP_DIR": "/circles", "ONBOARDING_USERS_DIR": "/circles/users",
+                           "CIRCLES_LOCAL_AUTH_DIR": "false", "IS_BUILD": "false"}.items():
+        if values.get(name, expected) != expected:
+            errors.append("unsafe staging identity or runtime configuration")
     if require_forced_empty:
         for key in REQUIRED_DISABLED:
             if values.get(key, "").lower() != "false":

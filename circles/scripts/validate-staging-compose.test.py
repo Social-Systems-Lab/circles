@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import tempfile
 import importlib.util
 import unittest
 from pathlib import Path
@@ -17,7 +19,16 @@ SPEC.loader.exec_module(MODULE)
 
 
 def configuration():
+    password = hashlib.sha256(b"db").hexdigest()
     circles_env = {
+        "MONGO_HOST": "db", "MONGO_PORT": "27017", "MONGO_ROOT_USERNAME": "synthetic_db",
+        "MONGO_ROOT_PASSWORD": password, "CIRCLES_MONGODB_DATABASE": "circles",
+        "MONGODB_URI": f"mongodb://synthetic_db:{password}@db:27017/circles?authSource=admin",
+        "REPOSITORY_BACKEND_ENABLED": "false", "REPOSITORY_MAINTENANCE_ENABLED": "false",
+        "MINIO_HOST": "minio", "MINIO_PORT": "9000", "MINIO_BUCKET": "circles",
+        "MINIO_PRIVATE_BUCKET": "circles-private", "MINIO_VERIFICATION_BUCKET": "circles-verification",
+        "MINIO_ROOT_USERNAME": "fixture_app_user",
+        "MINIO_ROOT_PASSWORD": hashlib.sha256(b"app").hexdigest(),
         "HOSTNAME": "0.0.0.0",
         "CIRCLES_URL": "https://staging.kamooni.org",
         "EMAIL_TRANSPORT": "mailpit",
@@ -55,6 +66,7 @@ def configuration():
     ):
         circles_env[key] = ""
 
+    circles_env.update(MODULE.RUNTIME)
     services = {
         "circles": {
             "environment": circles_env,
@@ -65,8 +77,10 @@ def configuration():
                 {"type": "volume", "source": "circles_users", "target": "/circles/users"},
             ],
         },
-        "db": {"ports": []},
-        "minio": {"ports": []},
+        "db": {"ports": [], "environment": {"MONGO_INITDB_DATABASE": "circles",
+               "MONGO_INITDB_ROOT_USERNAME": "synthetic_db", "MONGO_INITDB_ROOT_PASSWORD": password}},
+        "minio": {"ports": [], "environment": {"MINIO_ROOT_USER": "fixture_admin_user",
+                 "MINIO_ROOT_PASSWORD": hashlib.sha256(b"admin").hexdigest()}},
         "nginx": {"ports": [{"published": "80", "target": 80}, {"published": "443", "target": 443}], "networks": {"webnet": {}}},
         "mailpit": {
             "image": "axllent/mailpit:v1.33.0",
@@ -105,15 +119,20 @@ def configuration():
             ],
         },
         "qdrant": {"profiles": ["vdb"]},
-        "cron": {"profiles": ["cron"]},
+        "cron": {"profiles": ["cron"], "environment": {"CRON_SECRET": "synthetic"}},
         "watchtower": {"profiles": ["watchtower"]},
         "minio_loopback": {"profiles": ["loopback"]},
         "nginx_loopback": {"profiles": ["loopback"]},
         "postgres": {"profiles": ["matrix"]},
         "synapse": {"profiles": ["matrix"]},
     }
+    for service, source, target, image in [("db", "db", "/data/db", "mongo:7.0"),
+                                           ("minio", "storage", "/data", "minio/minio:latest")]:
+        services[service].update(image=image, pull_policy="never",
+            volumes=[{"type": "volume", "source": source, "target": target}])
+    services["minio"]["command"] = ["server", "/data", "--console-address", ":9001"]
     volumes = {
-        f"kamooni_staging_{name}": {"name": f"kamooni_staging_{name}"}
+        name: {"name": f"kamooni_staging_{name}"}
         for name in ("db", "storage", "circles", "circles_users")
     }
     networks = {
@@ -124,6 +143,7 @@ def configuration():
         },
     }
     config = {
+        "volumes": volumes,
         "name": "kamooni_staging",
         "services": {
             name: services[name]
@@ -149,6 +169,152 @@ class StagingComposeValidationTests(unittest.TestCase):
                 proxy_set_header Host localhost;
             }""",
         )
+
+    def test_persistence_boundaries(self):
+        for key, value in [("APP_DIR", "/tmp"), ("ONBOARDING_USERS_DIR", "/app/users"),
+                           ("CIRCLES_LOCAL_AUTH_DIR", "true"), ("IS_BUILD", "true"), ("NODE_ENV", "test")]:
+            self.assertTrue(self.errors(lambda c, _: c["services"]["circles"]["environment"].update({key:value})))
+        for service in ("db", "minio", "circles"):
+            for mutation in ({"read_only": True}, {"type": "bind"}, {"volume": {"subpath": "other"}},
+                             {"source": "circles_users"}, {"target": "/tmp"}):
+                self.assertTrue(self.errors(lambda c, _: c["services"][service]["volumes"][0].update(mutation)))
+            self.assertTrue(self.errors(lambda c, _: c["services"][service].update(volumes=[])))
+            self.assertTrue(self.errors(lambda c, _: c["services"][service].update(tmpfs=["/circles/server"])))
+        for service in ("db", "minio"):
+            for mutation in ({"image": "other:latest"}, {"pull_policy": "always"}, {"build": {}}, {"command": ["server", "/tmp"]}):
+                self.assertTrue(self.errors(lambda c, _: c["services"][service].update(mutation)))
+        for name in ("db", "storage", "circles_users", "circles"):
+            for mutation in ({"name": "kamooni_staging_other"}, {"driver_opts": {"device": "/tmp"}}):
+                self.assertTrue(self.errors(lambda c, _: c["volumes"][name].update(mutation)))
+
+    def test_minio_credentials_cannot_be_shared(self):
+        for key, target in (("MINIO_ROOT_USER", "MINIO_ROOT_USERNAME"), ("MINIO_ROOT_PASSWORD", "MINIO_ROOT_PASSWORD")):
+            config, _ = configuration()
+            services = config["services"]
+            services["circles"]["environment"][target] = services["minio"]["environment"][key]
+            self.assertTrue(MODULE.minio_errors(config))
+
+    def test_minio_leak_by_alias_in_any_profile(self):
+        _, model = configuration()
+        for service in [*model["services"], "registration_ops"]:
+            for owner in ("circles", "minio"):
+                with self.subTest(service=service, owner=owner):
+                    bad = copy.deepcopy(model)
+                    password = bad["services"][owner]["environment"]["MINIO_ROOT_PASSWORD"]
+                    bad["services"].setdefault(service, {}).setdefault("environment", {})["ALIAS"] = "x:" + password
+                    errors = MODULE.minio_errors(bad)
+                    self.assertTrue(errors)
+                    self.assertNotIn(password, str(errors))
+
+    def test_profile_only_leak_and_bad_buckets(self):
+        self.assertTrue(self.errors(lambda _, all_: all_["services"]["cron"]["environment"].update(MINIO_HOST="minio")))
+        for key in ("MINIO_PRIVATE_BUCKET", "MINIO_VERIFICATION_BUCKET", "MINIO_HOST", "MINIO_ROOT_PASSWORD"):
+            self.assertTrue(self.errors(lambda c, _: c["services"]["circles"]["environment"].update({key: ""})))
+
+    def test_operator_needs_database_and_no_storage_credentials(self):
+        _, config = configuration()
+        self.assertTrue(MODULE.minio_errors(config, operator=True))
+        env = {"MONGODB_URI": config["services"]["circles"]["environment"]["MONGODB_URI"],
+               "CIRCLES_MONGODB_DATABASE": "circles"}
+        config["services"]["registration_ops"] = {"environment": env, "volumes": [
+            {"type": "volume", "source": "circles_users", "target": "/circles/users", "read_only": True}]}
+        self.assertFalse(MODULE.minio_errors(config, operator=True))
+        env["APP_DIR"] = "/tmp"
+        self.assertTrue(MODULE.minio_errors(config, operator=True))
+        del env["APP_DIR"]
+        env["MINIO_ROOT_USER"] = "other"
+        self.assertTrue(MODULE.minio_errors(config, operator=True))
+
+    def test_operator_database_must_match_even_if_both_are_overridden(self):
+        config, _ = configuration()
+        services = config["services"]
+        app = services["circles"]["environment"]
+        uri = app["MONGODB_URI"]
+        ops = {"MONGODB_URI": uri, "CIRCLES_MONGODB_DATABASE": "circles"}
+        services["registration_ops"] = {"environment": ops}
+        for bad in (uri.replace("@db:", "@foreign:"), uri.replace("/circles", "/other"),
+                    uri.replace("@db:", "@other:27017,db:"), uri + "&replicaSet=test",
+                    uri.replace("synthetic_db", "another_user"), uri.replace("27017", "27018")):
+            ops["MONGODB_URI"] = bad
+            self.assertTrue(MODULE.migration_errors(services, True))
+            app["MONGODB_URI"] = bad
+            self.assertTrue(MODULE.migration_errors(services, True))
+            app["MONGODB_URI"] = uri
+        ops["MONGODB_URI"] = uri
+        ops["CIRCLES_MONGODB_DATABASE"] = "other"
+        self.assertTrue(MODULE.migration_errors(services, True))
+
+    def test_repository_migration_flags_must_be_explicit(self):
+        for flag in MODULE.FLAGS:
+            for value in ("true", "", None, "1", "False"):
+                self.assertTrue(self.errors(lambda c, _: c["services"]["circles"]["environment"].update({flag: value})))
+
+    def test_secret_file_boundary(self):
+        config, _ = configuration()
+        with tempfile.TemporaryDirectory() as directory:
+            app, root = Path(directory) / "app", Path(directory) / "root"
+            for path, service in ((app, "circles"), (root, "minio")):
+                path.write_text("".join(f"{k}={v}\n" for k, v in config["services"][service]["environment"].items()))
+                path.chmod(0o600)
+            MODULE.verify_sources(config, app, root)
+            original = root.read_text()
+            for bad in [original + "EXTRA=1\n", original * 2, original.replace("fixture", "another")]:
+                root.write_text(bad)
+                with self.assertRaises(SystemExit):
+                    MODULE.verify_sources(config, app, root)
+            root.write_text(original)
+            root.chmod(0o644)
+            with self.assertRaises(SystemExit):
+                MODULE.verify_sources(config, app, root)
+            root.chmod(0o600)
+            link = Path(directory) / "link"
+            link.symlink_to(app)
+            with self.assertRaises(SystemExit):
+                MODULE.verify_sources(config, link, root)
+
+    def test_profile_cannot_mount_docker_or_storage(self):
+        for source in ("/var/run/docker.sock", "/path/minio-root.env", "/path/.env.staging", "storage"):
+            self.assertTrue(self.errors(lambda _, all_: all_["services"]["watchtower"].update(volumes=[{"source": source}])))
+
+    def test_minio_cannot_inherit_unrelated_configuration(self):
+        self.assertTrue(self.errors(lambda c, _: c["services"]["minio"]["environment"].update(MONGODB_URI="unexpected")))
+
+    def test_ingress_requires_guarded_application_and_correct_mount(self):
+        config, _ = configuration()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "nginx.staging.conf"
+            content = (SCRIPT.parent.parent / "nginx/nginx.staging.conf").read_text()
+            path.write_text(content)
+            mount = {"type": "bind", "read_only": True, "source": str(path), "target": "/etc/nginx/nginx.conf"}
+            config["services"]["nginx"]["volumes"] = [mount]
+            MODULE.verify_ingress(config, path)
+            path.write_text(content.replace("http://$circles_upstream;", "http://minio:9000/circles/;"))
+            with self.assertRaises(SystemExit):
+                MODULE.verify_ingress(config, path)
+            path.write_text(content)
+            for field, value in (("source", "/other/nginx.conf"), ("read_only", False)):
+                config["services"]["nginx"]["volumes"] = [{**mount, field: value}]
+                with self.assertRaises(SystemExit):
+                    MODULE.verify_ingress(config, path)
+
+    def test_policy_has_no_implicit_expansion(self):
+        import json
+        policy = json.loads(SCRIPT.with_name("staging-minio-policy.json").read_text())
+        allowed = {}
+        for statement in policy["Statement"]:
+            self.assertEqual(set(statement), {"Action", "Resource", "Sid", "Effect"})
+            self.assertEqual(statement["Effect"], "Allow")
+            for resource in statement["Resource"]:
+                allowed.setdefault(resource.removeprefix("arn:aws:s3:::"), set()).update(statement["Action"])
+        probe = {"s3:HeadBucket", "s3:GetBucketLocation"}
+        objects = {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}
+        self.assertEqual(allowed, {
+            "circles": probe, "circles-verification": probe | {"s3:GetBucketPolicy"},
+            "circles-private": probe | {"s3:GetBucketPolicy", "s3:GetBucketVersioning"},
+            "circles/*": objects, "circles-private/circle/*": objects,
+            "circles-private/conversation/*": objects,
+            "circles-verification/*": {"s3:GetObject", "s3:PutObject"},
+        })
 
     def test_safe_staging_configuration_passes(self):
         self.assertEqual(self.errors(lambda _config, _all: None), [])

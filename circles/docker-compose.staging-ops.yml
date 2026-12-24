@@ -4,9 +4,8 @@ services:
         build:
             context: ${STAGING_TARGET_APP_DIR:?STAGING_TARGET_APP_DIR is required}
             dockerfile: Dockerfile.registration-ops
-        env_file:
-            - ${STAGING_INFRA_APP_DIR:?STAGING_INFRA_APP_DIR is required}/.env.staging
         environment:
+            MONGODB_URI: ${MONGODB_URI:?staging operator MongoDB URI is required}
             CIRCLES_MONGODB_DATABASE: circles
             REGISTRATION_DEPLOYMENT_ID: ${REGISTRATION_DEPLOYMENT_ID:-}
         volumes:

@@ -4,9 +4,185 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import runpy
 import sys
 from pathlib import Path
+
+
+validate_mongodb_uri = runpy.run_path(str(Path(__file__).with_name("validate-staging-environment.py")))["validate_mongodb_uri"]
+FLAGS = ("REPOSITORY_BACKEND_ENABLED", "REPOSITORY_MAINTENANCE_ENABLED")
+
+
+def migration_errors(services: dict, operator: bool) -> list[str]:
+    app = services.get("circles", {}).get("environment", {})
+    db = services.get("db", {}).get("environment", {})
+    errors = []
+    uri = app.get("MONGODB_URI") or ""
+    user, secret = app.get("MONGO_ROOT_USERNAME"), app.get("MONGO_ROOT_PASSWORD")
+    if (not user or not secret or app.get("CIRCLES_MONGODB_DATABASE") != "circles"
+            or app.get("MONGO_HOST") != "db" or app.get("MONGO_PORT") != "27017"
+            or db.get("MONGO_INITDB_DATABASE") != "circles"
+            or db.get("MONGO_INITDB_ROOT_USERNAME") != user or db.get("MONGO_INITDB_ROOT_PASSWORD") != secret
+            or not re.fullmatch(r"mongodb://(?:[A-Za-z0-9._~-]|%[a-fA-F0-9]{2})+:[a-fA-F0-9]{64}@db:27017/circles[?]authSource=admin", uri)
+            or validate_mongodb_uri(uri, user, secret)):
+        errors.append("invalid staging application MongoDB destination or credentials")
+    if operator or "registration_ops" in services:
+        ops = services.get("registration_ops", {}).get("environment", {})
+        if (ops.get("MONGODB_URI") != uri or ops.get("CIRCLES_MONGODB_DATABASE") != "circles"
+                or set(ops) - {"MONGODB_URI", "CIRCLES_MONGODB_DATABASE", "REGISTRATION_DEPLOYMENT_ID"}):
+            errors.append("registration operator must use the validated application MongoDB destination")
+    if any(app.get(key) != "false" for key in FLAGS):
+        errors.append("both Repository flags must be explicitly false during migration")
+    return errors
+
+
+RUNTIME = {"APP_DIR": "/circles", "ONBOARDING_USERS_DIR": "/circles/users", "IS_BUILD": "false",
+           "CIRCLES_LOCAL_AUTH_DIR": "false", "CIRCLES_HOST": "circles", "NODE_ENV": "production"}
+PERSISTENCE = {"circles": [("circles", "/circles"), ("circles_users", "/circles/users")],
+               "db": [("db", "/data/db")], "minio": [("storage", "/data")],
+               "registration_ops": [("circles_users", "/circles/users")]}
+
+
+def persistence_errors(model):
+    errors = []
+    services = model.get("services", {})
+    env = services.get("circles", {}).get("environment", {})
+    if any(env.get(k) != v for k, v in RUNTIME.items()):
+        errors.append("nonpersistent identity or build-mode runtime")
+    for name, image in (("db", "mongo:7.0"), ("minio", "minio/minio:latest")):
+        service = services.get(name, {})
+        if (service.get("image") != image or service.get("pull_policy") != "never"
+                or "build" in service or service.get("entrypoint") or service.get("platform")
+                or service.get("command") != (["server", "/data", "--console-address", ":9001"]
+                                               if name == "minio" else None)):
+            errors.append("unexpected persistent service image or pull policy")
+    protected = {"db", "storage", "circles", "circles_users"}
+    for source in protected:
+        volume = model.get("volumes", {}).get(source, {})
+        if (volume.get("name") != "kamooni_staging_" + source or volume.get("external")
+                or volume.get("driver", "local") != "local" or volume.get("driver_opts")):
+            errors.append("unexpected backing volume")
+    for name, definition in services.items():
+        if name in PERSISTENCE and (definition.get("configs") or definition.get("secrets")):
+            errors.append("unexpected persistence overlay")
+        mounts = definition.get("volumes", [])
+        if definition.get("volumes_from") or (name in PERSISTENCE and definition.get("tmpfs")
+                and not (name == "registration_ops" and definition["tmpfs"] == ["/tmp"])):
+            errors.append("unverified persistence overlay")
+        if name not in PERSISTENCE:
+            if any(m.get("source") in protected for m in mounts):
+                errors.append("unexpected persistent data consumer")
+            continue
+        actual = []
+        for m in mounts:
+            if (m.get("type") != "volume" or m.get("read_only", False) is not (name == "registration_ops")
+                    or m.get("volume", {}).get("subpath") or m.get("bind")):
+                errors.append("unsafe persistent mount")
+            actual.append((m.get("source"), m.get("target")))
+        if len(actual) != len(PERSISTENCE[name]) or set(actual) != set(PERSISTENCE[name]):
+            errors.append("persistent volumes must match the approved service paths")
+    return errors
+
+
+def minio_errors(model: dict, *, operator: bool = False) -> list[str]:
+    """Validate the effective model. Never print any supplied key or value."""
+    errors = []
+    services = model.get("services", {})
+    expected = {
+        "circles": ("MINIO_ROOT_USERNAME", "MINIO_ROOT_PASSWORD"),
+        "minio": ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"),
+    }
+    identities = {}
+    for name, (user, secret) in expected.items():
+        env = services.get(name, {}).get("environment", {})
+        key, password = env.get(user) or "", env.get(secret) or ""
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{12,20}", key)
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", password)
+                or any(password == password[:n] * (64 // n) for n in (1, 2, 4, 8, 16))):
+            errors.append(f"invalid MinIO credentials for {name}")
+        identities[name] = (key, password)
+    if len(set(sum(identities.values(), ()))) != 4:
+        errors.append("MinIO application and administrator credentials must be independent")
+    app = services.get("circles", {}).get("environment", {})
+    fixed = {"MINIO_HOST": "minio", "MINIO_PORT": "9000", "MINIO_BUCKET": "circles",
+             "MINIO_PRIVATE_BUCKET": "circles-private", "MINIO_VERIFICATION_BUCKET": "circles-verification"}
+    if any(str(app.get(k)) != v for k, v in fixed.items()):
+        errors.append("incorrect MinIO endpoint or bucket mapping")
+    errors.extend(migration_errors(services, operator))
+    errors.extend(persistence_errors(model))
+    if "cron" in services and not services["cron"].get("environment", {}).get("CRON_SECRET"):
+        errors.append("missing cron secret")
+    if set(services.get("minio", {}).get("environment", {})) != set(expected["minio"]):
+        errors.append("MinIO must receive only the two server credential fields")
+    for name, definition in services.items():
+        for mount in definition.get("volumes", []):
+            source = str(mount.get("source", ""))
+            if (source.endswith(("/docker.sock", "/minio-root.env", "/.env.staging"))
+                    or (source == "storage" and name != "minio")):
+                errors.append("unsafe credential or object store mount")
+        env = dict(definition.get("environment") or {})
+        for k in expected.get(name, ()):
+            env.pop(k, None)
+        if name == "circles":
+            for k in fixed:
+                env.pop(k, None)
+        remaining = json.dumps({**definition, "environment": env})
+        if (any(k.startswith("MINIO_") for k in env)
+                or any(value and value in remaining for pair in identities.values() for value in pair)):
+            errors.append("MinIO credentials outside their allowed service fields")
+    return errors
+
+
+def verify_sources(model: dict, app_path: Path, root_path: Path) -> None:
+    """Reject shared credentials, insecure files and host interpolation overrides."""
+    for name, path, user in (("circles", app_path, "MINIO_ROOT_USERNAME"),
+                            ("minio", root_path, "MINIO_ROOT_USER")):
+        if (path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077
+                or path.stat().st_uid != os.geteuid()):
+            raise SystemExit("MinIO inputs must be owner-only regular files")
+        keys = (user, "MINIO_ROOT_PASSWORD")
+        if name == "circles":
+            keys += ("MONGODB_URI", "MONGO_ROOT_USERNAME", "MONGO_ROOT_PASSWORD")
+        values = {}
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, _, value = line.removeprefix("export ").partition("=")
+            key = key.strip()
+            if key in keys:
+                if key in values:
+                    raise SystemExit("duplicate staging credential")
+                values[key] = value.strip().strip("'\"")
+            elif name == "minio":
+                raise SystemExit("unexpected field in MinIO root file")
+        env = model["services"][name]["environment"]
+        if any(not values.get(k) or values[k] != env.get(k) for k in keys):
+            raise SystemExit("rendered staging credentials differ from their protected source")
+
+
+def verify_ingress(config: dict, path: Path) -> None:
+    mounts = [m for m in config["services"]["nginx"].get("volumes", [])
+              if m.get("target") == "/etc/nginx/nginx.conf"]
+    if (len(mounts) != 1 or mounts[0].get("type") != "bind" or not mounts[0].get("read_only")
+            or mounts[0].get("source") != str(path) or path.is_symlink() or not path.is_file()):
+        raise SystemExit("Staging NGINX must mount the guarded infrastructure configuration read-only")
+    content = path.read_text()
+    storage = re.search(r"location\s+/storage/\s*\{([^{}]*)\}", content)
+    if (not storage or 'set $circles_upstream "circles:3000";' not in storage[1]
+            or "proxy_pass http://$circles_upstream;" not in storage[1]
+            or re.search(r"(?i)\bminio\b|:9000\b", content)):
+        raise SystemExit("Staging media delivery must go through the guarded application routes")
+
+
+def check_sources(config: dict) -> None:
+    if not os.environ.get("STAGING_INFRA_APP_DIR"):
+        raise SystemExit("Missing staging credential source directory")
+    verify_ingress(config, Path(os.environ["STAGING_INFRA_APP_DIR"]) / "nginx/nginx.staging.conf")
+    verify_sources(config, Path(os.environ["STAGING_INFRA_APP_DIR"]) / ".env.staging",
+                   Path(os.environ.get("STAGING_MINIO_ROOT_FILE", "/home/ubuntu/.config/kamooni-staging/minio-root.env")))
 
 
 def validate(
@@ -17,7 +193,10 @@ def validate(
     mailpit_proxy: str,
     mode: str = "default",
 ) -> list[str]:
-    errors: list[str] = []
+    errors = minio_errors(config) + minio_errors(all_config)
+    for name in ("circles", "minio"):
+        if config.get("services", {}).get(name, {}).get("environment") != all_config.get("services", {}).get(name, {}).get("environment"):
+            errors.append("inconsistent environments across profiles")
     if config.get("name") != project or all_config.get("name") != project:
         errors.append("Compose project name is not kamooni_staging")
 
@@ -252,6 +431,13 @@ def validate(
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--minio-ops"]:
+        model = json.load(sys.stdin)
+        if minio_errors(model, operator=True):
+            raise SystemExit("Unsafe MinIO credential distribution in operator model")
+        check_sources(model)
+        print("Staging operator credential isolation passed.")
+        return
     if len(sys.argv) not in {6, 7}:
         print(
             "usage: validate-staging-compose.py DEFAULT_JSON ALL_JSON PROJECT NGINX_CONFIG MAILPIT_PROXY_CONFIG [default|activation]",
@@ -272,6 +458,8 @@ def main() -> None:
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
         raise SystemExit(1)
+    check_sources(config)
+    check_sources(all_config)
     print("Staging Compose validation passed.")
 
 

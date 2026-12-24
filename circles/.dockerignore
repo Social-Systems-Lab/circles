@@ -11,6 +11,8 @@ bun.lockb
 
 # Local environment
 .env
+.env.staging*
+minio-root.env
 .env.local
 .env.development
 .env.production
