@@ -140,6 +140,15 @@ jobs:
         shell: bash
         run: python3 -B workflow/.github/scripts/staging-reconciliation-ci.py audit
 
+      - name: Install and verify application test tools
+        if: matrix.track == 'application'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ripgrep
+          rg --version
+          command -v git node bun
+
       - name: Install dependencies and run pinned application security tests
         if: matrix.track == 'application'
         shell: bash
