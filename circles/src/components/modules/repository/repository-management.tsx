@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState, type FormEvent } from "react";
-import { Folder, HardDrive } from "lucide-react";
+import { Folder, HardDrive, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -42,28 +42,103 @@ export function CategoryOptions({ categories }: { categories: LibraryCategory[] 
     );
 }
 
+export function InlineRepositoryCategory({
+    create,
+    onCreated,
+    disabled,
+    onBusyChange,
+}: {
+    create: (name: string) => Promise<CategoryMutation>;
+    onCreated?: (category: LibraryCategory) => void;
+    disabled: boolean;
+    onBusyChange: (busy: boolean) => void;
+}) {
+    const inputId = useId();
+    const [open, setOpen] = useState(false);
+    const [name, setName] = useState("");
+    const [error, setError] = useState("");
+
+    async function add() {
+        if (disabled || !name.trim()) return;
+        onBusyChange(true);
+        setError("");
+        try {
+            const result = await create(name.trim());
+            if (!result.ok) {
+                setError(result.message);
+                return;
+            }
+            onCreated?.(result.result);
+            setName("");
+            setOpen(false);
+        } catch {
+            setError("Could not create the category.");
+        } finally {
+            onBusyChange(false);
+        }
+    }
+
+    return (
+        <div>
+            <Button type="button" size="sm" variant="ghost" disabled={disabled}
+                aria-expanded={open} onClick={() => setOpen(!open)}>
+                <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" /> New category
+            </Button>
+            {open && (
+                <div className="mt-2 flex flex-wrap items-end gap-2">
+                    <div className="min-w-40 flex-1 space-y-1">
+                        <Label htmlFor={inputId}>Category name</Label>
+                        <Input
+                            id={inputId}
+                            value={name}
+                            maxLength={100}
+                            disabled={disabled}
+                            onChange={(event) => setName(event.target.value)}
+                            onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    void add();
+                                }
+                            }}
+                        />
+                    </div>
+                    <Button type="button" variant="outline" disabled={disabled || !name.trim()}
+                        onClick={() => void add()}>
+                        Add category
+                    </Button>
+                    {error && <p role="alert" className="basis-full text-sm text-destructive">{error}</p>}
+                </div>
+            )}
+        </div>
+    );
+}
+
 export function RepositoryEditDialog({
     document,
     categories,
     close,
     save,
+    createCategory,
 }: {
     document: LibraryDocument;
     categories: LibraryCategory[];
     close: () => void;
+    createCategory: (name: string) => Promise<CategoryMutation>;
     save: (changes: { title: string; description: string | null; categoryId: string | null }) => Promise<Mutation>;
 }) {
     const fields = useId();
     const [title, setTitle] = useState(document.title);
     const [description, setDescription] = useState(document.description ?? "");
     const [categoryId, setCategoryId] = useState(document.categoryId ?? "");
-    const [busy, setBusy] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [categoryBusy, setCategoryBusy] = useState(false);
+    const busy = saving || categoryBusy;
     const [error, setError] = useState("");
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (busy || !title.trim()) return;
-        setBusy(true);
+        setSaving(true);
         setError("");
         try {
             const result = await save({
@@ -76,7 +151,7 @@ export function RepositoryEditDialog({
         } catch {
             setError("Could not save changes.");
         } finally {
-            setBusy(false);
+            setSaving(false);
         }
     }
 
@@ -126,6 +201,12 @@ export function RepositoryEditDialog({
                         >
                             <CategoryOptions categories={categories} />
                         </select>
+                        <InlineRepositoryCategory
+                            create={createCategory}
+                            disabled={busy}
+                            onBusyChange={setCategoryBusy}
+                            onCreated={({ id }) => setCategoryId(id)}
+                        />
                     </div>
                     {error && (
                         <p role="alert" className="text-sm text-destructive">
@@ -361,7 +442,7 @@ export function RepositoryRecycleDialog({
 export function RepositoryStorage({ usage }: { usage: LibraryUsage }) {
     const { used, portions, warning } = repositoryStorageState(usage);
     return (
-        <section aria-label="Repository storage" className="space-y-2 rounded-lg border bg-card p-4">
+        <section aria-label="Repository storage" className="space-y-1.5 rounded-lg border bg-card px-3 py-2">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 className="flex items-center gap-2 text-sm font-semibold">
                     <HardDrive className="h-4 w-4 text-muted-foreground" aria-hidden="true" /> Storage
@@ -376,7 +457,7 @@ export function RepositoryStorage({ usage }: { usage: LibraryUsage }) {
                 aria-label="Storage used"
                 aria-valuemax={Math.max(usage.allowanceBytes, 1)}
                 aria-valuenow={Math.min(used, usage.allowanceBytes)}
-                className="flex h-2 overflow-hidden rounded-full bg-muted"
+                className="flex h-1.5 overflow-hidden rounded-full bg-muted"
             >
                 {["bg-primary", "bg-amber-500", "bg-slate-500"].map((color, index) => (
                     <span key={color} className={color} style={{ width: portions[index] + "%" }} />

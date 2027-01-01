@@ -6,6 +6,7 @@ import type { request as httpRequest } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { runInNewContext } from "node:vm";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { MongoClient, ObjectId } from "mongodb";
@@ -17,11 +18,21 @@ import { confirmRepositoryObjectRemoval, prepareRepositoryPrivateMedia, reposito
 import { createRepositoryPurge } from "./repository-purge";
 import { canAccessRepository, canReadRepositoryMedia } from "./repository-access";
 import { createRepositoryCatalog } from "./repository-catalog";
+import { getUserGroupSettingsChanges, saveCircleAccessSettings } from "./circle-access-settings";
+import {
+    createRepositoryPublication, clearStaleRepositoryMemberPublication, repositoryPublicationIdle,
+} from "./repository-publication";
+import { deleteCircle } from "./circle";
+import { beginRepositoryCircleDeletion } from "./repository-circle-deletion";
+import { clearRepositoryCategoriesForDeletion } from "./repository-category-cleanup";
+import type { RepositoryMediaRow } from "./repository-media-publication";
+import { setVerificationCirclePublishStatus } from "./verification-workflow";
 import { REPOSITORY_MAX_FILE_BYTES } from "./repository-file-policy";
 import { officeExamples, officeExamplesList, officeTestEntries, officeTestZip } from "./repository-office-fixtures";
 import {
     createRepositoryQuotaStore,
     REPOSITORY_DEFAULT_STORAGE_BYTES,
+    MAX_DELETION_WORKERS,
     REPOSITORY_HOLD_MS,
     REPOSITORY_RETENTION_MS,
     type RepositoryQuota,
@@ -110,7 +121,10 @@ function fixture() {
     const media = db.collection<PrivateMedia>("media_" + suffix);
     const categories = db.collection<RepositoryCategory>("categories_" + suffix);
     const quotas = db.collection<RepositoryQuota>("quotas_" + suffix);
-    const quota = createRepositoryQuotaStore(quotas);
+    const circleRecords = db.collection<Circle>("circles_" + suffix);
+    const memberRecords = db.collection<Member>("members_" + suffix);
+    const rawPublication = createRepositoryPublication(circleRecords, memberRecords, documents, media);
+    const quota = createRepositoryQuotaStore(quotas, documents, media);
     const circle: Circle = { _id: new ObjectId(), enabledModules: ["repository"], circleType: "circle" };
     const id = circle._id.toHexString();
     const other: Circle = { ...circle, _id: new ObjectId() };
@@ -135,7 +149,7 @@ function fixture() {
     const authorize: typeof canAccessRepository = (did, circleId, operation) =>
         canAccessRepository(did, circleId, operation, visibility);
     const now = () => new Date(time.value);
-    const catalog = createRepositoryCatalog({ documents, categories, media, authorize, now });
+    const catalog = createRepositoryCatalog({ documents, categories, media, quota, authorize, now });
 
     const blobs = new Map<string, { bytes: Buffer; checksum: string }>();
     const hooks = {
@@ -159,12 +173,29 @@ function fixture() {
                 const entry = blobs.get(record.objectKey);
                 return entry?.bytes.length === record.size && entry?.checksum === checksum;
             },
-            discard: async (record) => {
+            discard: async (record, checksum) => {
                 await hooks.discard();
+                const stored = blobs.get(record.objectKey);
+                if (stored && checksum !== undefined && stored.checksum !== checksum) {
+                    throw new Error("Repository object checksum changed.");
+                }
                 blobs.delete(record.objectKey);
             },
     };
-    const uploads = createRepositoryUploads({ catalog, quota, documents, media, now, objects });
+    const seeded = Promise.all([
+        circleRecords.insertMany([{ ...circle }, { ...other }]),
+        memberRecords.insertMany([id, foreignId].flatMap((circleId) =>
+            [...roles].map(([userDid, group]) => ({ circleId, userDid, userGroups: [group] })),
+        )),
+    ]);
+    const publication = {
+        ...rawPublication,
+        async acquire(...args: Parameters<typeof rawPublication.acquire>) {
+            await seeded;
+            return rawPublication.acquire(...args);
+        },
+    };
+    const uploads = createRepositoryUploads({ catalog, quota, documents, media, publication, now, objects });
     const findCircle = (circleId: ObjectId) => visibility.findCircle(circleId.toHexString());
     const purge = createRepositoryPurge({ catalog, quota, documents, media, now, objects, findCircle });
 
@@ -193,6 +224,10 @@ function fixture() {
         id,
         foreignId,
         circle,
+        circleRecords,
+        memberRecords,
+        publication,
+        seeded,
         roles,
         time,
         visibility,
@@ -295,7 +330,7 @@ integration("rejected Office files create no storage calls, media, documents or 
     assert.equal(f.hooks.puts, 0);
     assert.equal(f.blobs.size, 0);
     assert.equal(await f.documents.countDocuments(), 0);
-    assert.equal(await f.media.countDocuments(), 0);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 0);
     assert.equal(await f.quotas.countDocuments(), 0);
 });
 
@@ -442,7 +477,7 @@ integration("permission revoked while receiving a file prevents quota and storag
     const encoded = new Response(data);
     const body = new ReadableStream({
         async pull(controller) {
-            f.roles.delete(moderator);
+            f.circle.accessRules = { repository: { view: [] } };
             controller.enqueue(new Uint8Array(await encoded.arrayBuffer()));
             controller.close();
         },
@@ -457,7 +492,46 @@ integration("permission revoked while receiving a file prevents quota and storag
     assert.equal(f.hooks.puts, 0);
     assert.equal(await f.quotas.countDocuments(), 0);
     assert.equal(await f.documents.countDocuments(), 0);
-    assert.equal(await f.media.countDocuments(), 0);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 0);
+});
+
+integration("upload permission revoked during the object write prevents publication", async () => {
+    const f = fixture();
+    f.hooks.afterPut = async () => {
+        f.circle.accessRules = { repository: { upload: [] } };
+    };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /unavailable/);
+    assert.equal(f.hooks.puts, 1);
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": { $ne: "rejected" } }), 0);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 0);
+    assert.equal((await f.uploads.usage(admin, f.id)).availableBytes, REPOSITORY_DEFAULT_STORAGE_BYTES);
+});
+
+integration("custom groups can upload or manage independently, and a saved view change revokes direct URLs", async () => {
+    const f = fixture();
+    f.circle.userGroups = [{ handle: "editors", name: "Editors", title: "Editor", description: "", accessLevel: 400 }];
+    f.roles.set(member, "editors");
+    f.circle.accessRules = { repository: { view: ["editors"], upload: ["editors"], manage_catalog: [] } };
+    const folder = await f.catalog.createCategory(admin, f.id, "Reference");
+    const id = (await f.uploads.upload(member, f.id, sample(), { ...request(), categoryId: folder.id })).id;
+    const document = await f.catalog.get(member, f.id, id);
+    const mediaId = document.downloadUrl.split("/").pop()!;
+    assert.equal((await f.download(member, mediaId)).status, 200);
+    await assert.rejects(f.catalog.edit(member, f.id, id, { title: "Edited" }), /unavailable/);
+    await assert.rejects(f.catalog.createCategory(member, f.id, "Denied"), /unavailable/);
+
+    f.circle.accessRules.repository = { view: ["editors"], upload: [], manage_catalog: ["editors"] };
+    await f.catalog.edit(member, f.id, id, { title: "Edited" });
+    await assert.rejects(f.uploads.upload(member, f.id, sample(), request()), /unavailable/);
+    await assert.rejects(f.catalog.recycle(member, f.id, id), /unavailable/);
+    await assert.rejects(f.uploads.reconcile(member, f.id), /unavailable/);
+
+    f.circle.accessRules.repository.view = [];
+    await assert.rejects(f.catalog.list(member, f.id, {}), /unavailable/);
+    await assert.rejects(f.catalog.listCategories(member, f.id, {}), /unavailable/);
+    await assert.rejects(f.catalog.edit(member, f.id, id, { title: "Revoked" }), /unavailable/);
+    assert.equal((await f.download(member, mediaId)).status, 404);
+    assert.equal((await f.download(admin, mediaId)).status, 200);
 });
 
 integration("the endpoint validates, stores and charges 10, 11 and 25 MiB uploads", async () => {
@@ -504,7 +578,7 @@ integration("the upload endpoint rechecks metadata and recovers a lost PUT respo
     assert.equal((await send("Changed")).status, 400);
     assert.equal(f.hooks.puts, 1);
     assert.equal(await f.documents.countDocuments(), 1);
-    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
     assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 0);
 });
 
@@ -526,7 +600,7 @@ integration("lost PUT acknowledgement stays charged and a matching retry publish
     assert.deepEqual(replay, first);
     assert.equal(f.hooks.puts, 1);
     assert.equal(await f.documents.countDocuments(), 1);
-    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
     assert.equal((await f.uploads.usage(admin, f.id)).activeBytes, 7);
     assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 0);
     await assert.rejects(f.uploads.upload(admin, f.id, sample("replacement"), key), /already in use/);
@@ -534,24 +608,650 @@ integration("lost PUT acknowledgement stays charged and a matching retry publish
 
 integration("an interruption after media metadata is saved resumes without a duplicate write", async () => {
     const f = fixture();
-    f.hooks.beforeStat = async () => {
-        f.roles.delete(moderator);
-    };
-    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /unavailable/);
+    const activate = f.publication.activate;
+    f.publication.activate = async () => { throw new Error("Publication interrupted"); };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /Publication interrupted/);
     const pending = (await f.quota.get(f.id))!.uploads[0];
     assert.equal(pending.phase, "publishing");
-    assert.equal(await f.media.countDocuments(), 0);
-    assert.equal(await f.documents.countDocuments(), 0);
-    // Simulate media metadata saved before an interrupted publication.
-    await f.media.insertOne(pending.media);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": "active" }), 0);
+    assert.ok(await f.publication.getStage(pending));
     assert.equal((await f.download(member, pending.document.mediaId)).status, 404);
     assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 7);
-    f.hooks.beforeStat = async () => {};
-    f.roles.set(moderator, "moderators");
+    f.publication.activate = activate;
     assert.deepEqual(await f.uploads.reconcile(admin, f.id), { expired: 0, recovered: 1, remaining: 0 });
     assert.equal(f.hooks.puts, 1);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
     assert.equal((await f.catalog.get(member, f.id, pending.document._id.toHexString())).size, 7);
     assert.equal((await f.download(member, pending.document.mediaId)).status, 200);
+});
+
+integration("a committed revocation before the publication guard rejects and reconciles even legacy media metadata", async () => {
+    const f = fixture();
+    await f.seeded;
+    f.hooks.beforeStat = async () => {
+        f.hooks.beforeStat = async () => {};
+        const pending = (await f.quota.get(f.id))!.uploads[0];
+        await f.media.insertOne(pending.media);
+        const version = await saveCircleAccessSettings(f.circle, admin, { "accessRules.repository.upload": [] }, f.circleRecords);
+        assert.ok(version);
+        f.circle.accessRules = { repository: { upload: [] } };
+        f.hooks.discard = async () => { throw new Error("Object deletion unavailable"); };
+    };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /Object deletion unavailable/);
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": "active" }), 0);
+    assert.equal((await f.quota.get(f.id))?.uploads[0].phase, "discarding");
+    assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 7);
+    f.hooks.discard = async () => {};
+    f.time.value = new Date(f.time.value.getTime() + REPOSITORY_HOLD_MS + 1);
+    const summary = await f.uploads.runReconciliationBatch(f.findCircle);
+    assert.equal(summary.recovered, 1);
+    assert.equal(summary.pending, 0);
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": { $ne: "rejected" } }), 0);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 0);
+    assert.equal(f.blobs.size, 0);
+    assert.equal((await f.uploads.usage(admin, f.id)).availableBytes, REPOSITORY_DEFAULT_STORAGE_BYTES);
+});
+
+integration("publication serializes document activation against rule and member changes", async () => {
+    const f = fixture();
+    const activate = f.publication.activate;
+    f.publication.activate = async (...args) => {
+        const saved = await saveCircleAccessSettings(f.circle, admin, { "accessRules.repository.upload": [] }, f.circleRecords);
+        assert.equal(saved, null);
+        await assert.rejects(
+            clearStaleRepositoryMemberPublication(f.circleRecords, f.memberRecords, f.id, moderator, f.publication.recoverCircle),
+            /finalized/,
+        );
+        return activate(...args);
+    };
+    await f.uploads.upload(moderator, f.id, sample(), request());
+    assert.equal(await f.documents.countDocuments(), 1);
+    assert.ok(await saveCircleAccessSettings(f.circle, admin, { "accessRules.repository.upload": [] }, f.circleRecords));
+    await clearStaleRepositoryMemberPublication(f.circleRecords, f.memberRecords, f.id, moderator, f.publication.recoverCircle);
+});
+
+async function expirePublication(f: ReturnType<typeof fixture>) {
+    assert.equal((await f.circleRecords.updateOne(
+        { _id: f.circle._id, "repositoryPublishing.token": { $exists: true } },
+        { $set: { "repositoryPublishing.expiresAt": new Date(0) } },
+    )).matchedCount, 1);
+}
+
+integration("an abandoned lease can be fenced without object or quota access and the stale worker cannot publish", async () => {
+    const f = fixture();
+    const activate = f.publication.activate;
+    let reached!: () => void;
+    let resume!: () => void;
+    const staged = new Promise<void>((resolve) => { reached = resolve; });
+    const continueWorker = new Promise<void>((resolve) => { resume = resolve; });
+    f.publication.activate = async (...args) => {
+        reached();
+        await continueWorker;
+        return activate(...args);
+    };
+    const upload = f.uploads.upload(moderator, f.id, sample(), request());
+    const denied = assert.rejects(upload, /unavailable/);
+    await Promise.race([staged, upload.then(() => assert.fail("Upload became visible before activation"))]);
+    try {
+        f.hooks.beforeStat = async () => { throw new Error("Storage unavailable"); };
+        await expirePublication(f);
+        // A member mutation reclaims the lease directly, without running storage reconciliation.
+        await clearStaleRepositoryMemberPublication(
+            f.circleRecords, f.memberRecords, f.id, moderator, f.publication.recoverCircle,
+        );
+        const removal = await f.memberRecords.deleteOne({
+            circleId: f.id, userDid: moderator, repositoryPublishing: { $exists: false },
+        });
+        assert.equal(removal.deletedCount, 1);
+        assert.ok(await saveCircleAccessSettings(f.circle, admin, { "accessRules.repository.upload": [] }, f.circleRecords));
+        assert.equal((await f.circleRecords.updateOne(
+            { _id: f.circle._id, ...repositoryPublicationIdle }, { $set: { moderationStatus: "paused" } },
+        )).matchedCount, 1);
+        assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    } finally {
+        resume();
+    }
+    await denied;
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": "active" }), 0);
+    const pending = (await f.quota.get(f.id))!.uploads[0];
+    assert.ok(await f.publication.getStage(pending));
+    assert.equal((await f.download(member, pending.document.mediaId)).status, 404);
+});
+
+for (const outcome of ["missing", "mismatched"] as const) {
+    integration(`independent lease recovery allows revocation with a ${outcome} stored object`, async () => {
+        const f = fixture();
+        f.hooks.afterPut = async () => { throw new Error("Acknowledgement lost"); };
+        await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /same request ID/);
+        const attempt = (await f.quota.get(f.id))!.uploads[0];
+        await f.quota.transition(attempt, "writing", "publishing");
+        const lease = (await f.publication.acquire(attempt))!;
+        assert.ok(await f.publication.lockUploader(f.id, lease));
+        if (outcome === "missing") f.blobs.delete(attempt.media.objectKey);
+        else f.blobs.get(attempt.media.objectKey)!.checksum = "f".repeat(64);
+
+        await expirePublication(f);
+        await f.publication.recoverExpired();
+        assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+        assert.equal(await f.publication.activate(attempt, lease), false);
+        assert.ok(await saveCircleAccessSettings(f.circle, admin, { "accessRules.repository.upload": [] }, f.circleRecords));
+        f.circle.accessRules = { repository: { upload: [] } };
+        const reconciled = await f.uploads.reconcile(admin, f.id);
+        assert.equal((await f.quota.get(f.id))?.chargedBytes, outcome === "missing" ? 0 : 7);
+        assert.equal(reconciled.remaining, outcome === "missing" ? 0 : 1);
+        assert.equal(f.blobs.has(attempt.media.objectKey), outcome === "mismatched");
+        assert.equal(await f.documents.countDocuments({ "lifecycle.state": "active" }), 0);
+    });
+}
+
+integration("verification cannot demote a Circle during live publication and fences an expired worker before demotion", async () => {
+    const f = fixture();
+    f.hooks.afterPut = async () => { throw new Error("Acknowledgement lost"); };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /same request ID/);
+    const attempt = (await f.quota.get(f.id))!.uploads[0];
+    await f.quota.transition(attempt, "writing", "publishing");
+    const lease = (await f.publication.acquire(attempt))!;
+    assert.ok(await f.publication.lockUploader(f.id, lease));
+
+    const rejectCircle = () => setVerificationCirclePublishStatus(f.id, "draft", f.circleRecords, f.publication.recoverCircle);
+    await assert.rejects(rejectCircle(), /finalized/);
+    assert.equal((await f.circleRecords.findOne({ _id: f.circle._id }))?.publishStatus, undefined);
+    await expirePublication(f);
+    await rejectCircle();
+    f.circle.publishStatus = (await f.circleRecords.findOne({ _id: f.circle._id }))?.publishStatus;
+    assert.equal(f.circle.publishStatus, "draft");
+    assert.equal(await f.publication.activate(attempt, lease), false);
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /unavailable/);
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": "active" }), 0);
+});
+
+async function circleDeletionFixture(f: ReturnType<typeof fixture>) {
+    await f.seeded;
+    const calls: string[] = [];
+    const dependencies: NonNullable<Parameters<typeof deleteCircle>[1]> = {
+        getCircle: () => f.circleRecords.findOne({ _id: f.circle._id }),
+        beginRepositoryDeletion: (circleId) => beginRepositoryCircleDeletion(circleId, {
+            documents: f.documents, categories: f.categories, media: f.media, quota: f.quota, now: () => f.time.value,
+        }),
+        deleteCircleDocument: async (filter) => {
+            calls.push("delete Circle");
+            return f.circleRecords.deleteOne(filter);
+        },
+        deleteMembers: async () => { calls.push("delete members"); },
+        deleteMembershipRequests: async () => { calls.push("delete requests"); },
+        findFeeds: async () => [],
+        deleteFeeds: async () => { calls.push("delete feeds"); },
+        deletePosts: async () => { calls.push("delete posts"); },
+        deleteChatRooms: async () => { calls.push("delete chat"); },
+        vectorCleanup: {
+            deleteCircleVectors: async () => { calls.push("delete vectors"); },
+            assertCircleVectorsAbsent: async () => { calls.push("verify vectors"); },
+            purgeDerivedVectors: async () => { calls.push("delete derived vectors"); },
+        },
+    };
+    return { calls, dependencies, run: () => deleteCircle(f.id, dependencies) };
+}
+
+integration("Circle deletion is blocked by active, recycled and unsettled Repository records even with the module disabled", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const uploaded = await f.uploads.upload(moderator, f.id, sample(), request());
+    const id = new ObjectId(uploaded.id);
+    const checkBlocked = async () => {
+        f.circle.enabledModules = [];
+        f.visibility.enabled = false;
+        await f.circleRecords.updateOne({ _id: f.circle._id }, { $set: { enabledModules: [] } });
+        await assert.rejects(deletion.run(), /Repository documents, categories or storage obligations/);
+        assert.deepEqual(deletion.calls, []);
+        assert.equal((await f.quota.get(f.id))?.circleDeletion, undefined);
+        f.circle.enabledModules = ["repository"];
+        f.visibility.enabled = true;
+    };
+    await checkBlocked();
+    await assert.rejects(deleteCircle(f.id.toUpperCase(), deletion.dependencies), /Repository documents, categories or storage obligations/);
+    assert.deepEqual(deletion.calls, []);
+    const mediaId = (await f.documents.findOne({ _id: id }))!.mediaId;
+    const oldMedia = (await f.media.findOne({ _id: new ObjectId(mediaId) }))!;
+    await f.catalog.recycle(admin, f.id, uploaded.id);
+    await checkBlocked();
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    assert.equal(f.blobs.size, 1);
+    assert.equal((await f.purge.permanentlyDelete(admin, f.id, uploaded.id)).status, "deleted");
+
+    // A purge can confirm object removal and then be interrupted before accounting finishes.
+    await f.documents.updateOne({ _id: id }, { $set: { quotaPendingBytes: 7 } });
+    await checkBlocked();
+    await f.documents.updateOne({ _id: id }, { $unset: { quotaPendingBytes: "" } });
+    await f.quotas.updateOne({ _id: f.id }, { $set: { "purgeReceipt.released": false } });
+    await checkBlocked();
+    await f.quotas.updateOne({ _id: f.id }, { $set: { "purgeReceipt.released": true } });
+    await f.media.insertOne({ ...oldMedia, _id: new ObjectId() });
+    await checkBlocked();
+    await f.media.deleteOne({ circleId: f.id, storageClass: "private" });
+    await f.media.insertOne({ ...oldMedia, _id: new ObjectId(), circleId: f.foreignId, resourceType: "circle" });
+    await checkBlocked();
+    await f.media.deleteOne({ circleId: f.foreignId, storageClass: "private" });
+
+    // A charge without matching metadata is unresolved too.
+    await f.quotas.updateOne({ _id: f.id }, { $set: { chargedBytes: 7 } });
+    await checkBlocked();
+    await f.quotas.updateOne({ _id: f.id }, { $set: { chargedBytes: 0 } });
+    await deletion.run();
+    assert.equal(await f.circleRecords.findOne({ _id: f.circle._id }), null);
+    assert.ok((await f.quota.get(f.id))?.circleDeletion);
+});
+
+integration("an existing upload reservation prevents deletion before vectors or Circle data are touched", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    f.hooks.afterPut = async () => { throw new Error("Acknowledgement lost"); };
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /same request ID/);
+    await assert.rejects(deletion.run(), /Repository documents, categories or storage obligations/);
+    assert.deepEqual(deletion.calls, []);
+    const pending = (await f.quota.get(f.id))!;
+    assert.equal(pending.uploads[0].phase, "writing");
+    assert.equal(pending.chargedBytes, 7);
+    assert.equal(pending.circleDeletion, undefined);
+    assert.equal(f.blobs.size, 1);
+});
+
+integration("deletion wins atomically against an upload already authorized before its reservation write", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    let reached!: () => void;
+    let proceed!: () => void;
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    const resume = new Promise<void>((resolve) => { proceed = resolve; });
+    const reserve = f.quota.reserve;
+    f.quota.reserve = async (upload) => {
+        reached();
+        await resume;
+        return reserve(upload);
+    };
+    const uploading = f.uploads.upload(moderator, f.id, sample(), request());
+    const blockedUpload = assert.rejects(uploading, /deletion is in progress/);
+    await Promise.race([waiting, uploading]);
+    try {
+        await deletion.run();
+    } finally {
+        proceed();
+    }
+    await blockedUpload;
+    assert.equal(f.hooks.puts, 0);
+    const ledger = (await f.quota.get(f.id))!;
+    assert.equal(ledger.chargedBytes, 0);
+    assert.deepEqual(ledger.uploads, []);
+    assert.ok(ledger.circleDeletion);
+});
+
+integration("a vector failure reopens a clean Repository and preserves the existing Circle deletion retry", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const assertVectors = deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent;
+    deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent = async () => { throw new Error("Vector check failed"); };
+    await assert.rejects(deletion.run(), /Vector check failed/);
+    assert.deepEqual(deletion.calls, ["delete vectors"]);
+    assert.ok(await f.circleRecords.findOne({ _id: f.circle._id }));
+    assert.equal((await f.quota.get(f.id))?.circleDeletion, undefined);
+    deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent = assertVectors;
+    await deletion.run();
+    assert.equal(await f.circleRecords.findOne({ _id: f.circle._id }), null);
+});
+
+integration("failed takeover reopens uploads and fences an earlier deletion that never entered", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const first = await deletion.dependencies.beginRepositoryDeletion(f.id);
+    await assert.rejects(deletion.run(), /in progress/);
+    assert.deepEqual(deletion.calls, []);
+    f.time.value = new Date(f.time.value.getTime() + 61_000);
+
+    deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent = async () => { throw new Error("Vector check failed"); };
+    await assert.rejects(deletion.run(), /Vector check failed/);
+    assert.equal(await first.enter(), false);
+    assert.equal((await f.quota.get(f.id))?.circleDeletion, undefined);
+    await f.uploads.upload(moderator, f.id, sample(), request());
+});
+
+integration("an explicit resume fences a live preflight but keeps uncertain destructive work closed", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const preflight = await deletion.dependencies.beginRepositoryDeletion(f.id);
+    assert.equal(await f.quota.resumeCircleUploads(f.id), true);
+    assert.equal(await preflight.enter(), false);
+
+    const earlierWorker = await deletion.dependencies.beginRepositoryDeletion(f.id);
+    assert.equal(await earlierWorker.enter(), true);
+    f.time.value = new Date(f.time.value.getTime() + 61_000);
+    const assertVectors = deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent;
+    deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent = async () => { throw new Error("Vector check failed"); };
+    await assert.rejects(deletion.run(), /Vector check failed/);
+    assert.equal(await f.quota.resumeCircleUploads(f.id), false);
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), request()), /deletion is in progress/);
+    await earlierWorker.abandon();
+    assert.equal(await f.quota.resumeCircleUploads(f.id), true);
+
+    deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent = assertVectors;
+    deletion.dependencies.deleteCircleDocument = async () => { throw new Error("Unknown Mongo deletion outcome"); };
+    await assert.rejects(deletion.run(), /Unknown Mongo deletion outcome/);
+    assert.equal(await f.quota.resumeCircleUploads(f.id), false);
+    assert.ok(await f.circleRecords.findOne({ _id: f.circle._id }));
+});
+
+integration("legacy deletion claims remain closed because earlier destructive work was not recorded", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    await f.quota.initialize(f.id);
+    await f.quotas.updateOne({ _id: f.id }, { $set: { circleDeletion: { token: "legacy", retryAfter: new Date(0) } } });
+    assert.equal(await f.quota.resumeCircleUploads(f.id), false);
+    deletion.dependencies.vectorCleanup!.assertCircleVectorsAbsent = async () => { throw new Error("Vector check failed"); };
+    await assert.rejects(deletion.run(), /Vector check failed/);
+    assert.equal(await f.quota.resumeCircleUploads(f.id), false);
+});
+
+integration("category and upload admission refuse a missing ledger with existing Repository artifacts", async () => {
+    for (const artifact of ["document", "media"] as const) {
+        const f = fixture();
+        const existing = await f.uploads.upload(moderator, f.id, sample(), request());
+        if (artifact === "document") await f.media.deleteMany({ circleId: f.id });
+        else await f.documents.deleteOne({ _id: new ObjectId(existing.id) });
+        await f.quotas.deleteOne({ _id: f.id });
+
+        const admission = await Promise.allSettled([
+            f.catalog.createCategory(moderator, f.id, "Requires reconciliation"),
+            f.uploads.upload(moderator, f.id, sample(), request()),
+        ]);
+        for (const result of admission) {
+            assert.equal(result.status, "rejected");
+            if (result.status === "rejected") assert.match(String(result.reason), /storage requires reconciliation/i);
+        }
+        assert.equal(await f.quotas.findOne({ _id: f.id }), null);
+        assert.equal(await f.categories.countDocuments({ circleId: f.id }), 0);
+        assert.equal(f.hooks.puts, 1);
+    }
+});
+
+integration("category admission reuses a ledger initialized concurrently by a successful upload", async () => {
+    const f = fixture();
+    await f.seeded;
+    let observing!: () => void;
+    let resume!: () => void;
+    const observed = new Promise<void>((resolve) => { observing = resolve; });
+    const continueLookup = new Promise<void>((resolve) => { resume = resolve; });
+    const findOne = f.documents.findOne.bind(f.documents);
+    let delayed = false;
+    f.documents.findOne = (async (...args: Parameters<typeof f.documents.findOne>) => {
+        const filter = args[0];
+        if (!delayed && filter?.circleId === f.id && Object.keys(filter).length === 1) {
+            delayed = true;
+            observing();
+            await continueLookup;
+        }
+        return findOne(...args);
+    }) as typeof f.documents.findOne;
+
+    const category = f.catalog.createCategory(moderator, f.id, "Concurrent category");
+    await Promise.race([observed, category]);
+    try {
+        await f.uploads.upload(moderator, f.id, sample(), request());
+        assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    } finally {
+        resume();
+    }
+    assert.equal((await category).name, "Concurrent category");
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    assert.equal(await f.categories.countDocuments({ circleId: f.id }), 1);
+});
+
+const deletionRecoveryRunbook = readFileSync(new URL("../../../docs/REPOSITORY_RECOVERY.md", import.meta.url), "utf8");
+const recoveryProcedure = deletionRecoveryRunbook.split("~~~javascript\n")[1]?.split("\n~~~")[0];
+assert.ok(recoveryProcedure, "Exercise the exact operator procedure documented in the runbook");
+const clearStoppedRepositoryDeletion: (
+    database: { getCollection: (name: string) => unknown },
+    id: ObjectId,
+    claim: RepositoryQuota["circleDeletion"],
+    confirmedDrain: boolean,
+) => Promise<number> = runInNewContext("(" + recoveryProcedure + ")");
+
+integration("the guarded operator procedure recovers a saturated claim and fences the old token", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const original = await deletion.dependencies.beginRepositoryDeletion(f.id);
+    const workers = Array.from({ length: MAX_DELETION_WORKERS }, () => new ObjectId().toHexString());
+    await f.quotas.updateOne({ _id: f.id }, { $set: {
+        "circleDeletion.workers": workers, "circleDeletion.retryAfter": new Date(0),
+    } });
+    const inspected = (await f.quota.get(f.id))!.circleDeletion;
+    const database = { getCollection: (name: string) => name === "circles" ? f.circleRecords : f.quotas };
+
+    await assert.rejects(deletion.run(), /worker tracking is full/);
+    assert.deepEqual((await f.quota.get(f.id))?.circleDeletion, inspected);
+    assert.equal(await f.quota.resumeCircleUploads(f.id), false);
+    await assert.rejects(clearStoppedRepositoryDeletion(database, f.circle._id, inspected, false), /verified worker drain/);
+    await assert.rejects(clearStoppedRepositoryDeletion(database, new ObjectId(), inspected, true), /canonical Circle is missing/);
+
+    assert.equal(await clearStoppedRepositoryDeletion(database, f.circle._id, inspected, true), 1);
+    assert.equal(await original.enter(), false);
+    await original.abandon();
+    assert.equal((await f.quota.get(f.id))?.circleDeletion, undefined);
+    await f.uploads.upload(moderator, f.id, sample(), request());
+});
+
+integration("the operator procedure can clear an untracked legacy claim after a verified drain", async () => {
+    const f = fixture();
+    await f.seeded;
+    await f.quota.initialize(f.id);
+    await f.quotas.updateOne({ _id: f.id }, { $set: { circleDeletion: { token: "legacy-untracked", retryAfter: new Date(0) } } });
+    const inspected = (await f.quota.get(f.id))!.circleDeletion;
+    const database = { getCollection: (name: string) => name === "circles" ? f.circleRecords : f.quotas };
+    assert.equal(await f.quota.resumeCircleUploads(f.id), false);
+    assert.equal(await clearStoppedRepositoryDeletion(database, f.circle._id, inspected, true), 1);
+    assert.equal((await f.quota.get(f.id))?.circleDeletion, undefined);
+});
+
+integration("operator recovery refuses a replaced token or a changed ledger", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    await deletion.dependencies.beginRepositoryDeletion(f.id);
+    const inspected = (await f.quota.get(f.id))!.circleDeletion;
+    const database = { getCollection: (name: string) => name === "circles" ? f.circleRecords : f.quotas };
+    await f.quotas.updateOne({ _id: f.id }, { $set: { "circleDeletion.token": "a later token" } });
+    const current = (await f.quota.get(f.id))!.circleDeletion;
+    await assert.rejects(clearStoppedRepositoryDeletion(database, f.circle._id, inspected, true), /not cleared/);
+    assert.deepEqual((await f.quota.get(f.id))?.circleDeletion, current);
+    await f.quotas.updateOne({ _id: f.id }, { $set: { chargedBytes: 7 } });
+    await assert.rejects(clearStoppedRepositoryDeletion(database, f.circle._id, current, true), /not cleared/);
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+});
+
+integration("a lost recovery acknowledgment cannot clear a later deletion claim", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    await deletion.dependencies.beginRepositoryDeletion(f.id);
+    const inspected = (await f.quota.get(f.id))!.circleDeletion;
+    const update = f.quotas.updateOne.bind(f.quotas);
+    const lostAcknowledgment = {
+        getCollection: (name: string) => name === "circles" ? f.circleRecords : {
+            updateOne: async (...args: Parameters<typeof update>) => {
+                await update(...args);
+                throw new Error("Recovery response lost");
+            },
+        },
+    };
+    await assert.rejects(clearStoppedRepositoryDeletion(lostAcknowledgment, f.circle._id, inspected, true), /response lost/);
+    assert.equal((await f.quota.get(f.id))?.circleDeletion, undefined);
+
+    await deletion.dependencies.beginRepositoryDeletion(f.id);
+    const later = (await f.quota.get(f.id))!.circleDeletion;
+    const database = { getCollection: (name: string) => name === "circles" ? f.circleRecords : f.quotas };
+    await assert.rejects(clearStoppedRepositoryDeletion(database, f.circle._id, inspected, true), /not cleared/);
+    assert.deepEqual((await f.quota.get(f.id))?.circleDeletion, later);
+});
+
+integration("Circle deletion blocks on categories while disabled and scoped cleanup keeps Repository files", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const category = await f.catalog.createCategory(moderator, f.id, "Field notes");
+    const clean = () => clearRepositoryCategoriesForDeletion(f.id, f);
+    f.circle.enabledModules = [];
+    f.visibility.enabled = false;
+    await assert.rejects(deletion.run(), /categories or storage obligations/);
+    assert.deepEqual(deletion.calls, []);
+
+    f.circle.enabledModules = ["repository"];
+    f.visibility.enabled = true;
+    const file = await f.uploads.upload(moderator, f.id, sample(), { ...request(), categoryId: category.id });
+    const documentId = new ObjectId(file.id);
+    f.circle.enabledModules = [];
+    f.visibility.enabled = false;
+    await assert.rejects(f.catalog.listCategories(admin, f.id, {}), /unavailable/);
+    assert.equal(await clean(), false);
+    assert.equal(await f.categories.countDocuments({ circleId: f.id }), 0);
+    const preserved = await f.documents.findOne({ _id: documentId });
+    assert.equal(preserved?.categoryId, undefined);
+    assert.equal(preserved?.lifecycle.state, "active");
+    assert.equal((await f.quota.get(f.id))?.chargedBytes, 7);
+    assert.equal(f.blobs.size, 1);
+    assert.equal(f.visibility.enabled, false);
+});
+
+integration("an admitted category writer blocks deletion until cleanup fences its delayed insert", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const insert = f.categories.insertOne.bind(f.categories);
+    let ready!: () => void;
+    let resume!: () => void;
+    const waiting = new Promise<void>((resolve) => { ready = resolve; });
+    const continueInsert = new Promise<void>((resolve) => { resume = resolve; });
+    f.categories.insertOne = async (...args) => {
+        ready();
+        await continueInsert;
+        return insert(...args);
+    };
+    const creating = f.catalog.createCategory(moderator, f.id, "Unfinished");
+    const denied = assert.rejects(creating, /cancelled/);
+    await Promise.race([waiting, creating]);
+    try {
+        await assert.rejects(deletion.run(), /in progress/);
+        assert.deepEqual(deletion.calls, []);
+        f.circle.enabledModules = [];
+        f.visibility.enabled = false;
+        assert.equal(await clearRepositoryCategoriesForDeletion(f.id, f), false);
+        await deletion.run();
+    } finally {
+        resume();
+    }
+    await denied;
+    assert.equal(await f.categories.countDocuments({ circleId: f.id }), 0);
+    assert.equal(await f.categories.countDocuments({ repositoryCategoryCancelled: true }), 1);
+    assert.deepEqual((await f.quota.get(f.id))?.categoryCreations, []);
+});
+
+integration("deletion excludes a category writer that passed authorization before admission", async () => {
+    const f = fixture();
+    const deletion = await circleDeletionFixture(f);
+    const begin = f.quota.beginCategoryCreation;
+    let ready!: () => void;
+    let resume!: () => void;
+    const waiting = new Promise<void>((resolve) => { ready = resolve; });
+    const continueClaim = new Promise<void>((resolve) => { resume = resolve; });
+    f.quota.beginCategoryCreation = async (...args) => {
+        ready();
+        await continueClaim;
+        return begin(...args);
+    };
+    const creating = f.catalog.createCategory(moderator, f.id, "Too late");
+    const denied = assert.rejects(creating, /deletion is in progress/);
+    await Promise.race([waiting, creating]);
+    try {
+        await deletion.run();
+    } finally {
+        resume();
+    }
+    await denied;
+    assert.equal(await f.categories.countDocuments({ circleId: f.id }), 0);
+});
+
+integration("an expired publisher cannot recreate media or staging after a revoked upload is cleaned", async () => {
+    const f = fixture();
+    const key = request();
+    const writeMedia = f.publication.writeMedia;
+    let reached!: () => void;
+    let proceed!: () => void;
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    const resume = new Promise<void>((resolve) => { proceed = resolve; });
+    f.publication.writeMedia = async (...args) => {
+        reached();
+        await resume;
+        return writeMedia(...args);
+    };
+    const uploading = f.uploads.upload(moderator, f.id, sample(), key);
+    const denied = assert.rejects(uploading, /unavailable/);
+    await Promise.race([waiting, uploading]);
+    const attempt = (await f.quota.get(f.id))!.uploads[0];
+    const slot = () => f.media.findOne<RepositoryMediaRow>({ _id: attempt.media._id });
+    try {
+        await expirePublication(f);
+        await f.publication.recoverCircle(f.id);
+        assert.equal((await slot())?.repositoryMediaClaim?.token, undefined);
+        f.circle.accessRules = { repository: { upload: [] } };
+        assert.deepEqual(await f.uploads.reconcile(admin, f.id), { expired: 0, recovered: 1, remaining: 0 });
+        assert.equal((await f.quota.get(f.id))?.chargedBytes, 0);
+        assert.equal(f.blobs.size, 0);
+        assert.deepEqual(await slot(), { _id: attempt.media._id, repositoryMediaRetired: true });
+    } finally {
+        proceed();
+    }
+    await denied;
+    assert.equal(await f.publication.acquire(attempt), null);
+    assert.equal(await f.publication.getStage(attempt), null);
+    assert.equal(await f.documents.countDocuments({ "lifecycle.state": "active" }), 0);
+    assert.equal((await f.download(admin, attempt.document.mediaId)).status, 404);
+    assert.deepEqual(await slot(), { _id: attempt.media._id, repositoryMediaRetired: true });
+    // Reauthorizing does not revive the rejected request. A new request can still publish normally.
+    f.circle.accessRules = undefined;
+    await assert.rejects(f.uploads.upload(moderator, f.id, sample(), key), /upload was rejected/);
+    await f.uploads.upload(moderator, f.id, sample(), request());
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
+});
+
+integration("Mongo serializes concurrent Access Rules saves and fences group deletion and recreation", async () => {
+    const f = fixture();
+    await f.seeded;
+    const group = { handle: "editors", name: "Editors", title: "Editor", description: "", accessLevel: 400 };
+    await f.circleRecords.updateOne({ _id: f.circle._id }, { $set: {
+        userGroups: [group], "accessRules.repository": { view: ["members", "editors"], upload: ["editors"] },
+    } });
+    await f.memberRecords.updateOne({ circleId: f.id, userDid: member }, { $set: { userGroups: ["editors"] } });
+    const snapshot = (await f.circleRecords.findOne({ _id: f.circle._id }))!;
+    const concurrent = await Promise.all([
+        saveCircleAccessSettings(snapshot, admin, { "accessRules.repository.upload": [] }, f.circleRecords),
+        saveCircleAccessSettings(snapshot, admin, { "accessRules.repository.view": ["editors"] }, f.circleRecords),
+    ]);
+    assert.equal(concurrent.filter(Boolean).length, 1);
+
+    const beforeDelete = (await f.circleRecords.findOne({ _id: f.circle._id }))!;
+    const deletion = await getUserGroupSettingsChanges(beforeDelete, [], f.memberRecords);
+    assert.ok(await saveCircleAccessSettings(beforeDelete, admin, deletion, f.circleRecords));
+    assert.equal(await saveCircleAccessSettings(beforeDelete, admin, { "accessRules.repository.upload": ["editors"] }, f.circleRecords), null);
+    const deleted = (await f.circleRecords.findOne({ _id: f.circle._id }))!;
+    assert.equal(deleted.accessRules?.repository.view.includes("editors"), false);
+    assert.equal(deleted.accessRules?.repository.upload.includes("editors"), false);
+    assert.deepEqual(deleted.retiredUserGroupHandles, ["editors"]);
+
+    await assert.rejects(getUserGroupSettingsChanges(deleted, [group], f.memberRecords), /different handle/);
+    const replacement = { ...group, handle: "new-editors" };
+    assert.ok(await saveCircleAccessSettings(
+        deleted, admin, await getUserGroupSettingsChanges(deleted, [replacement], f.memberRecords), f.circleRecords,
+    ));
+    const grants = (await f.circleRecords.findOne({ _id: f.circle._id }))!;
+    assert.equal(grants.accessRules?.repository.view.includes(replacement.handle), false);
+    assert.deepEqual((await f.memberRecords.findOne({ circleId: f.id, userDid: member }))?.userGroups, ["editors"]);
+    assert.equal(await canAccessRepository(member, f.id, { action: "upload" }, {
+        findCircle: async () => grants,
+        findMember: (userDid, circleId) => f.memberRecords.findOne({ userDid, circleId }),
+    }), false);
 });
 
 integration("expiry releases a pre-PUT hold but leaves unresolved writes charged", async () => {
@@ -633,6 +1333,13 @@ integration("search filters accessible linked rows before pagination and protect
         [saved.id],
     );
     assert.equal(page.hasMore, false);
+    const uncategorised = await f.uploads.upload(admin, f.id, sample(), { ...request(), title: "Pending reference" });
+    await f.catalog.recycle(admin, f.id, uncategorised.id);
+    assert.deepEqual((await f.catalog.listCategories(member, f.id, {})).counts,
+        { all: 1, uncategorised: 0, byCategory: { [category.id]: 1 } });
+    await f.catalog.restore(admin, f.id, uncategorised.id);
+    assert.deepEqual((await f.catalog.listCategories(member, f.id, { limit: 1 })).counts,
+        { all: 2, uncategorised: 1, byCategory: { [category.id]: 1 } });
     for (const search of ["alpha", "reference.txt", "note. literal"]) {
         const results = await f.catalog.list(member, f.id, { search, categoryId: category.id, sort: "title" });
         assert.equal(results.documents[0].id, saved.id);
@@ -643,6 +1350,18 @@ integration("search filters accessible linked rows before pagination and protect
     f.roles.delete(member);
     await assert.rejects(f.catalog.list(member, f.id, {}), /unavailable/);
     assert.equal((await f.download(member, persisted.mediaId)).status, 404);
+});
+
+integration("Undo only restores the recycle operation that issued it", async () => {
+    const f = fixture();
+    const { id } = await f.uploads.upload(admin, f.id, sample(), request());
+    const first = await f.catalog.recycle(admin, f.id, id);
+    await assert.rejects(f.catalog.restore(moderator, f.id, id, first.recycleId), /unavailable/);
+    await f.catalog.restore(admin, f.id, id, first.recycleId);
+    const second = await f.catalog.recycle(admin, f.id, id);
+    await assert.rejects(f.catalog.restore(admin, f.id, id, first.recycleId), /unavailable/);
+    await f.catalog.restore(admin, f.id, id, second.recycleId);
+    assert.equal((await f.catalog.get(admin, f.id, id)).id, id);
 });
 
 integration("category uniqueness and removal preserve documents and stay within the circle", async () => {
@@ -745,11 +1464,12 @@ test("object cleanup requires a matching unversioned object and confirmed absenc
     let removeSucceeds = false;
     let versioned = true;
     let size = 7;
+    const checksum = "e".repeat(64);
     const client: Parameters<typeof confirmRepositoryObjectRemoval>[1] = {
         getBucketVersioning: async () => versioned ? { Status: "Suspended" } : {},
         statObject: async () => {
             if (!present) throw Object.assign(new Error("Missing fixture"), { code: "NoSuchKey" });
-            return { size, lastModified: new Date(), etag: "synthetic", metaData: {} };
+            return { size, lastModified: new Date(), etag: "synthetic", metaData: { "repository-sha256": checksum } };
         },
         removeObject: async () => {
             removals++;
@@ -762,7 +1482,9 @@ test("object cleanup requires a matching unversioned object and confirmed absenc
     await assert.rejects(confirmRepositoryObjectRemoval(record, client), /size changed/);
     assert.equal(removals, 0);
     size = 7;
-    await assert.rejects(confirmRepositoryObjectRemoval(record, client), /unconfirmed/);
+    await assert.rejects(confirmRepositoryObjectRemoval(record, client, "f".repeat(64)), /checksum changed/);
+    assert.equal(removals, 0);
+    await assert.rejects(confirmRepositoryObjectRemoval(record, client, checksum), /unconfirmed/);
     removeSucceeds = true;
     await confirmRepositoryObjectRemoval(record, client);
     await confirmRepositoryObjectRemoval(record, client);
@@ -784,7 +1506,7 @@ integration("scheduled purge observes the retention deadline and works independe
         f.time.value = new Date(f.time.value.getTime() + 1);
         assert.deepEqual(await f.purge.runBatch(), { examined: 1, deleted: 1, pending: 0 });
         assert.equal(f.blobs.size, 0);
-        assert.equal(await f.media.countDocuments(), 0);
+        assert.equal(await f.media.countDocuments({ storageClass: "private" }), 0);
         assert.equal((await f.quota.get(f.id))?.chargedBytes, 0);
     }
 });
@@ -955,7 +1677,7 @@ integration("purge recovers object failures and database interruptions without r
     f.documents.replaceOne = async () => { throw new Error("Interrupted after media cleanup"); };
     assert.deepEqual(await f.purge.permanentlyDelete(admin, f.id, id), { status: "pending" });
     assert.equal(f.blobs.size, 1);
-    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
     assert.equal((await f.quota.get(f.id))?.chargedBytes, 14);
     f.documents.replaceOne = replace;
     const update = f.documents.updateOne.bind(f.documents);
@@ -991,7 +1713,7 @@ integration("scheduled upload recovery publishes only a positively matched objec
         circles: 1, expired: 0, recovered: 1, pending: 1, errors: 0,
     });
     assert.equal(await f.documents.countDocuments(), 1);
-    assert.equal(await f.media.countDocuments(), 1);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 1);
     assert.equal((await f.uploads.usage(admin, f.id)).reservedBytes, 7);
     assert.equal(f.hooks.puts, 2);
 });
@@ -1005,7 +1727,7 @@ integration("reconciliation repairs a missing media link only with current uploa
     await f.documents.insertOne(attempt.document);
     f.roles.delete(moderator);
     assert.equal((await f.uploads.reconcile(admin, f.id)).remaining, 1);
-    assert.equal(await f.media.countDocuments(), 0);
+    assert.equal(await f.media.countDocuments({ storageClass: "private" }), 0);
     assert.equal((await f.download(member, attempt.document.mediaId)).status, 404);
     f.roles.set(moderator, "moderators");
     assert.deepEqual(await f.uploads.reconcile(admin, f.id), { expired: 0, recovered: 1, remaining: 0 });

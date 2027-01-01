@@ -10,14 +10,15 @@ import {
     requireRepositoryBucket,
 } from "./private-media";
 import { repositoryMediaMatchesDocument } from "./repository-access";
+import { createRepositoryPublication } from "./repository-publication";
 import { REPOSITORY_MAX_FILE_BYTES, validateRepositoryFile } from "./repository-file-policy";
 import { getRepositoryDefaultTitle } from "./repository-file-types";
 import { createRepositoryCatalog, RepositoryError, repositoryDescription, repositoryTitle } from "./repository-catalog";
 import {
     createRepositoryQuotaStore,
-    isDuplicateRepositoryKey,
     repositoryStorageUsage,
     REPOSITORY_HOLD_MS,
+    REPOSITORY_STORAGE_RECONCILIATION_REQUIRED,
     type RepositoryUpload,
 } from "./repository-quota";
 
@@ -62,6 +63,7 @@ export function createRepositoryUploads({
     quota,
     documents,
     media,
+    publication,
     objects = repositoryPrivateObjects,
     now = () => new Date(),
 }: {
@@ -69,6 +71,7 @@ export function createRepositoryUploads({
     quota: ReturnType<typeof createRepositoryQuotaStore>;
     documents: Collection<RepositoryDocument>;
     media: Collection<PrivateMedia>;
+    publication: ReturnType<typeof createRepositoryPublication>;
     objects?: typeof repositoryPrivateObjects;
     now?: () => Date;
 }) {
@@ -94,67 +97,93 @@ export function createRepositoryUploads({
     }
 
     async function discard(upload: RepositoryUpload) {
-        // Only acknowledged PUTs can reach discarding. Refuse cleanup of any linked or aliased object.
-        if (await documents.findOne({ $or: [{ _id: upload.document._id }, { mediaId: upload.document.mediaId }] }) ||
-            await media.findOne({ $or: [{ _id: upload.media._id },
-                { bucket: upload.media.bucket, objectKey: upload.media.objectKey }] })) throw unavailableUpload();
-        await objects.discard(upload.media);
+        // An acknowledged or positively matched PUT is the only kind that can reach cleanup.
+        const stage = await publication.getStage(upload);
+        if (stage && (!stage.publicationPending.rejected || stage.publicationPending.token)) throw unavailableUpload();
+        const rejected = stage ?? await publication.findRejection(upload);
+        if (await documents.findOne({
+            $or: [{ _id: upload.document._id }, { mediaId: upload.document.mediaId }],
+            ...(rejected && { _id: { $ne: rejected._id } }),
+        })) throw unavailableUpload();
+        if (!(await publication.canDiscardMedia(upload)) ||
+            await media.findOne({
+                _id: { $ne: upload.media._id }, bucket: upload.media.bucket, objectKey: upload.media.objectKey,
+            })) throw unavailableUpload();
+
+        await objects.discard(upload.media, upload.checksum);
+        await publication.retireMedia(upload);
+        await publication.retireRejectedStage(upload);
         if (!(await quota.releaseDiscarded(upload))) throw unavailableUpload();
+    }
+
+    function matchesDocument(upload: RepositoryUpload, existing: RepositoryDocument) {
+        const document = upload.document;
+        return existing.circleId === document.circleId &&
+            existing.uploadedByDid === document.uploadedByDid &&
+            existing.mediaId === document.mediaId &&
+            existing.uploadFingerprint === document.uploadFingerprint;
     }
 
     async function publish(upload: RepositoryUpload) {
         const document = upload.document;
-        if (!(await objects.matches(upload.media, upload.checksum))) throw unavailableUpload();
-        await catalog.guard(document.uploadedByDid, document.circleId, { action: "upload" });
-        const current = await documents.findOne({ _id: document._id });
-        if (current && (
-            current.circleId !== document.circleId || current.mediaId !== document.mediaId ||
-            current.uploadFingerprint !== document.uploadFingerprint || current.lifecycle.state !== "active"
-        )) throw unavailableUpload();
-
-        try {
-            await media.insertOne(upload.media);
-        } catch (error) {
-            if (!isDuplicateRepositoryKey(error)) throw error;
+        const stage = await publication.getStage(upload);
+        if (stage?.publicationPending.rejected) {
+            await publication.recoverCircle(document.circleId);
+            if (await quota.transition(upload, "publishing", "discarding")) await discard(upload);
+            throw new RepositoryError();
         }
-        if (!(await storedMediaMatches(upload))) throw unavailableUpload();
-        await catalog.guard(document.uploadedByDid, document.circleId, { action: "upload" });
+        const matchedObject = await objects.matches(upload.media, upload.checksum);
+        const current = await documents.findOne({ _id: document._id, "lifecycle.state": { $ne: "staged" } });
+        if (current && (!matchesDocument(upload, current) || current.lifecycle.state !== "active")) throw unavailableUpload();
+        if (current && await storedMediaMatches(upload)) {
+            if (!matchedObject) throw unavailableUpload();
+            await quota.complete(upload);
+            return { id: document._id.toHexString() };
+        }
 
+        const stillPublishing = async () => (await quota.get(document.circleId))?.uploads.some(
+            ({ attemptId, phase }) => attemptId === upload.attemptId && phase === "publishing",
+        );
+        if (!(await stillPublishing())) throw unavailableUpload();
+        const lease = await publication.acquire(upload, current ?? undefined);
+        if (!lease) throw unavailableUpload();
+        let rejected = false;
         try {
-            await documents.insertOne(document);
-        } catch (error) {
-            if (!isDuplicateRepositoryKey(error)) throw error;
-            const existing = await documents.findOne({ _id: document._id, circleId: document.circleId });
-            if (
-                !existing ||
-                existing.uploadedByDid !== document.uploadedByDid ||
-                existing.uploadFingerprint !== document.uploadFingerprint ||
-                existing.mediaId !== document.mediaId
-            ) {
-                throw unavailableUpload();
+            if (!(await stillPublishing())) throw unavailableUpload();
+
+            let authorized = await publication.lockUploader(document.circleId, lease);
+            if (authorized) {
+                try {
+                    await catalog.guard(document.uploadedByDid, document.circleId, { action: "upload" });
+                } catch (error) {
+                    if (!(error instanceof RepositoryError)) throw error;
+                    authorized = false;
+                }
             }
+            if (!authorized) {
+                rejected = await publication.reject(upload, lease);
+            } else {
+                if (!matchedObject) throw unavailableUpload();
+                if (!(await publication.writeMedia(upload, lease))) throw unavailableUpload();
+                if (!(await storedMediaMatches(upload))) throw unavailableUpload();
+                if (!(await publication.activate(upload, lease))) throw unavailableUpload();
+            }
+            if (!authorized && !rejected) throw new RepositoryError();
+        } finally {
+            // This fences the worker before unblocking permission changes, independently of storage and quota.
+            await publication.release(document.circleId, lease);
         }
-        // The record remains readable after a category is removed, even if reference cleanup needs a retry.
+
+        if (rejected) {
+            if (await quota.transition(upload, "publishing", "discarding")) await discard(upload);
+            throw new RepositoryError();
+        }
         await catalog.clearDeletedCategory(document);
         await quota.complete(upload);
         return { id: document._id.toHexString() };
     }
 
-    async function finish(upload: RepositoryUpload, allowDiscard = true) {
-        const { uploadedByDid, circleId } = upload.document;
-        try {
-            await catalog.guard(uploadedByDid, circleId, { action: "upload" });
-        } catch (error) {
-            if (
-                allowDiscard && error instanceof RepositoryError &&
-                upload.phase === "stored" &&
-                (await quota.transition(upload, "stored", "discarding"))
-            ) {
-                await discard(upload);
-            }
-            throw error;
-        }
-
+    async function finish(upload: RepositoryUpload) {
         if (upload.phase === "writing") {
             // A negative stat cannot fence a PUT from an interrupted or stalled request.
             if (!(await objects.matches(upload.media, upload.checksum))) throw unavailableUpload();
@@ -169,8 +198,13 @@ export function createRepositoryUploads({
     }
 
     async function existingDocument(circleId: string, id: ObjectId, viewer: string, fingerprint: string) {
-        const existing = await documents.findOne({ circleId, _id: id });
+        const existing = await documents.findOne<RepositoryDocument & { rejectedAttemptId?: string }>(
+            { circleId, _id: id, "lifecycle.state": { $ne: "staged" } },
+        );
         if (!existing) return null;
+        if (existing.rejectedAttemptId) {
+            throw new RepositoryError("This upload was rejected. Select the file again to start a new upload.");
+        }
         if (existing.uploadFingerprint !== fingerprint || existing.uploadedByDid !== viewer) {
             throw new RepositoryError("This upload request ID is already in use.");
         }
@@ -201,6 +235,7 @@ export function createRepositoryUploads({
             try {
                 verifyAttempt(upload, circleId);
                 if (upload.phase === "discarding") {
+                    await publication.recoverCircle(circleId);
                     await discard(upload);
                 } else if (upload.phase === "publishing") {
                     const committed = await documents.findOne({
@@ -208,19 +243,23 @@ export function createRepositoryUploads({
                         circleId,
                         mediaId: upload.document.mediaId,
                         uploadFingerprint: upload.document.uploadFingerprint,
+                        "lifecycle.state": { $ne: "staged" },
                     });
                     if (committed && (await storedMediaMatches(upload, committed))) {
                         if (!(await objects.matches(upload.media, upload.checksum))) continue;
                         await quota.complete(upload);
                     } else {
-                        await finish(upload, false);
+                        await finish(upload);
                     }
                 } else {
-                    await finish(upload, false);
+                    await finish(upload);
                 }
                 recovered += 1;
             } catch {
-                // Unresolved attempts keep their charge. Continue to the next attempt.
+                // A rejected upload may have been discarded even though publication reported denial.
+                if (!(await quota.get(circleId))?.uploads.some(({ attemptId }) => attemptId === upload.attemptId)) {
+                    recovered += 1;
+                }
             }
         }
         return {
@@ -260,6 +299,7 @@ export function createRepositoryUploads({
             if (existing) return existing;
             await quota.expireHolds(circleId, now());
             const ledger = await quota.get(circleId);
+            if (ledger?.circleDeletion) throw new RepositoryError("Circle deletion is in progress. New uploads are unavailable.");
             let upload = ledger?.uploads.find((entry) => entry.document._id.equals(id));
 
             if (upload) {
@@ -268,13 +308,8 @@ export function createRepositoryUploads({
                 }
             } else {
                 await catalog.requireCategory(circleId, input.data.categoryId);
-                if (!ledger) {
-                    if (await documents.findOne({ circleId }, { projection: { _id: 1 } })) {
-                        // Another uploader may have initialized the ledger since our first read.
-                        if (!(await quota.get(circleId)))
-                            throw new RepositoryError("Repository storage requires reconciliation.");
-                    }
-                    await quota.initialize(circleId);
+                if (!ledger && !(await quota.initialize(circleId))) {
+                    throw new RepositoryError(REPOSITORY_STORAGE_RECONCILIATION_REQUIRED);
                 }
                 const date = now();
                 const document = repositoryDocumentSchema.parse({
@@ -301,10 +336,11 @@ export function createRepositoryUploads({
                     checksum,
                 };
                 if (!(await quota.reserve(upload))) {
-                    const concurrent = (await quota.get(circleId))?.uploads.some((entry) =>
-                        entry.document._id.equals(id),
-                    );
-                    if (concurrent) throw unavailableUpload();
+                    const currentLedger = await quota.get(circleId);
+                    if (currentLedger?.circleDeletion) {
+                        throw new RepositoryError("Circle deletion is in progress. New uploads are unavailable.");
+                    }
+                    if (currentLedger?.uploads.some((entry) => entry.document._id.equals(id))) throw unavailableUpload();
                     const committed = await existingDocument(circleId, id, actor, fingerprint);
                     if (committed) return committed;
                     throw new RepositoryError("Repository quota or pending-upload limit reached.");

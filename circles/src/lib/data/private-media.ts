@@ -158,10 +158,10 @@ export const repositoryPrivateObjects = {
             throw error;
         }
     },
-    async discard(record: PrivateMedia) {
+    async discard(record: PrivateMedia, checksum?: string) {
         assertRepositoryObject(record);
         if (record.bucket !== requireRepositoryBucket()) throw new Error("Unexpected Repository bucket.");
-        await confirmRepositoryObjectRemoval(record, privateMediaMinioClient);
+        await confirmRepositoryObjectRemoval(record, privateMediaMinioClient, checksum);
     },
 };
 
@@ -170,6 +170,7 @@ export async function confirmRepositoryObjectRemoval(
     client: Pick<MinioClient, "statObject" | "removeObject"> & {
         getBucketVersioning: (bucket: string) => Promise<{ Status?: string }>;
     },
+    checksum?: string,
 ) {
     const versioning = await client.getBucketVersioning(record.bucket);
     if (versioning.Status) throw new Error("Repository cleanup requires verified removal of all object versions.");
@@ -185,6 +186,9 @@ export async function confirmRepositoryObjectRemoval(
     const object = await stat();
     if (!object) return;
     if (object.size !== record.size) throw new Error("Repository object size changed.");
+    if (checksum !== undefined && object.metaData?.["repository-sha256"] !== checksum) {
+        throw new Error("Repository object checksum changed.");
+    }
     await client.removeObject(record.bucket, record.objectKey);
     if (await stat()) throw new Error("Repository object removal is unconfirmed.");
 }

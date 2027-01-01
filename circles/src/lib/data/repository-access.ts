@@ -17,6 +17,7 @@ import {
 import { canReadCircleByLifecycle, canWriteCircleByLifecycle } from "./circle-lifecycle-policy";
 import { isCirclePublished } from "./circle-publication-policy";
 import { evaluateCircleVisibilityAccess } from "./circle-visibility-policy";
+import { repositoryGroupsForMatrix, repositoryRuleGroups } from "./repository-rules";
 
 type RepositoryOperation =
     | {
@@ -106,12 +107,26 @@ export async function getRepositoryAccess(
         return null;
     }
 
-    const groups = isMember && Array.isArray(member.userGroups) ? member.userGroups : [];
+    const assigned = isMember ? member.userGroups : undefined;
+    const retired = new Set(circle.retiredUserGroupHandles);
+    const groupHandles = repositoryGroupsForMatrix(circle.userGroups ?? [])
+        .map(({ handle }) => handle)
+        .filter((handle) => /^[a-zA-Z0-9-]{1,20}$/.test(handle) && !retired.has(handle));
+    const groups = Array.isArray(assigned) ? assigned.filter((group) => groupHandles.includes(group)) : [];
     const canReview = profileOwner || groups.includes("admins");
+    const rules = circle.accessRules?.repository;
+    // A missing or empty assignment was a valid legacy membership. Unknown assignments are not groupless.
+    const groupless = isMember && (assigned === undefined || (Array.isArray(assigned) && assigned.length === 0));
+    const viewGroups = groupless ? ["members"] : groups;
+    const hasRule = (rule: "view" | "upload" | "manage_catalog") =>
+        canReview || repositoryRuleGroups(rule, rules, groupHandles).some((group) => (rule === "view" ? viewGroups : groups).includes(group));
+    if (rules?.view !== undefined && !hasRule("view")) return null;
+
     const writable = canWriteCircleByLifecycle(lifecycle);
     return {
         canReview,
-        canManage: writable && (canReview || groups.includes("moderators")),
+        canUpload: writable && hasRule("upload"),
+        canManage: writable && hasRule("manage_catalog"),
         canRecycle: writable && canReview,
     };
 }
@@ -143,6 +158,7 @@ export async function canAccessRepository(
         case "edit":
             return access.canManage && documentState === "active";
         case "upload":
+            return access.canUpload;
         case "create-category":
         case "manage-catalog":
         case "edit-category":

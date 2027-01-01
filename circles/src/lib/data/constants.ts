@@ -497,6 +497,28 @@ export const features = {
             needsToBeVerified: true,
         } as Feature,
     },
+    repository: {
+        view: {
+            name: "View and download",
+            handle: "view",
+            description: "Browse, search and download active documents",
+            module: "repository",
+        } as Feature,
+        upload: {
+            name: "Upload documents",
+            handle: "upload",
+            description: "Upload documents and assign existing categories",
+            module: "repository",
+            defaultUserGroups: ["admins", "moderators"],
+        } as Feature,
+        manage_catalog: {
+            name: "Manage catalog",
+            handle: "manage_catalog",
+            description: "Edit document details and manage categories",
+            module: "repository",
+            defaultUserGroups: ["admins", "moderators"],
+        } as Feature,
+    },
     settings: {
         view: {
             name: "View Settings",
@@ -931,9 +953,9 @@ export const getDefaultAccessRules = (enabledModules?: string[]): Record<string,
     // Create nested access rules by module
     let accessRules: Record<string, Record<string, string[]>> = {};
 
-    // Initialize with empty objects for each module
+    // Repository resolves defaults at runtime until a group selection is saved.
     for (const moduleHandle of Object.keys(features)) {
-        accessRules[moduleHandle] = {};
+        if (moduleHandle !== "repository") accessRules[moduleHandle] = {};
     }
 
     // Add general features
@@ -947,7 +969,7 @@ export const getDefaultAccessRules = (enabledModules?: string[]): Record<string,
 
     // Add module-specific features
     for (const moduleHandle of modulesToInclude) {
-        if (moduleHandle === "general") continue; // Already handled above
+        if (moduleHandle === "general" || moduleHandle === "repository") continue;
 
         // Skip if module doesn't exist in features
         if (!features[moduleHandle as keyof typeof features]) continue;

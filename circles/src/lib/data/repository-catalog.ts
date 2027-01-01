@@ -11,7 +11,7 @@ import {
 import type { PrivateMedia } from "@/models/models";
 import { canAccessRepository } from "./repository-access";
 import { PRIVATE_MEDIA_PATH_PREFIX, requireRepositoryBucket } from "./private-media";
-import { isDuplicateRepositoryKey, REPOSITORY_RETENTION_MS } from "./repository-quota";
+import { type createRepositoryQuotaStore, isDuplicateRepositoryKey, REPOSITORY_RETENTION_MS, REPOSITORY_STORAGE_RECONCILIATION_REQUIRED } from "./repository-quota";
 
 export class RepositoryError extends Error {
     constructor(message = "Repository unavailable.") {
@@ -73,12 +73,14 @@ export function createRepositoryCatalog({
     documents,
     categories,
     media,
+    quota,
     authorize = canAccessRepository,
     now = () => new Date(),
     bucket = requireRepositoryBucket,
 }: {
     documents: Collection<RepositoryDocument>;
     categories: Collection<RepositoryCategory>;
+    quota: ReturnType<typeof createRepositoryQuotaStore>;
     media: Collection<PrivateMedia>;
     authorize?: RepositoryAuthorization;
     now?: () => Date;
@@ -170,6 +172,35 @@ export function createRepositoryCatalog({
         ];
     }
 
+    function linkedCategory(circleId: string): Document[] {
+        return [
+            { $set: { categoryObjectId: { $convert: { input: "$categoryId", to: "objectId", onError: null } } } },
+            {
+                $lookup: {
+                    from: categories.collectionName,
+                    localField: "categoryObjectId",
+                    foreignField: "_id",
+                    pipeline: [{ $match: activeCategory(circleId) }, { $project: { _id: 1 } }],
+                    as: "activeCategory",
+                },
+            },
+        ];
+    }
+
+    async function categoryCounts(circleId: string) {
+        const rows = await documents.aggregate<{ _id: string | null; count: number }>([
+            { $match: activeDocument({ circleId }) },
+            ...linkedMedia(circleId),
+            ...linkedCategory(circleId),
+            { $group: { _id: { $toString: { $arrayElemAt: ["$activeCategory._id", 0] } }, count: { $sum: 1 } } },
+        ]).toArray();
+        return {
+            all: rows.reduce((total, row) => total + row.count, 0),
+            uncategorised: rows.find((row) => row._id === null)?.count ?? 0,
+            byCategory: Object.fromEntries(rows.flatMap((row) => row._id ? [[row._id, row.count]] : [])),
+        };
+    }
+
     async function metadata(circleId: string, rows: RepositoryDocument[]) {
         const ids = rows.flatMap(({ categoryId }) =>
             repositoryIdSchema.safeParse(categoryId).success ? [new ObjectId(categoryId)] : [],
@@ -259,27 +290,9 @@ export function createRepositoryCatalog({
                       ? { createdAt: 1, _id: 1 }
                       : { createdAt: -1, _id: -1 };
             // Treat references to removed or foreign categories the same as an unset category before paginating.
-            const uncategorised: Document[] =
-                input.categoryId === null
-                    ? [
-                          {
-                              $set: {
-                                  categoryObjectId: { $convert: { input: "$categoryId", to: "objectId", onError: null } },
-                              },
-                          },
-                          {
-                              $lookup: {
-                                  from: categories.collectionName,
-                                  localField: "categoryObjectId",
-                                  foreignField: "_id",
-                                  pipeline: [{ $match: activeCategory(circleId) }, { $project: { _id: 1 } }],
-                                  as: "activeCategory",
-                              },
-                          },
-                          { $match: { "activeCategory.0": { $exists: false } } },
-                          { $unset: ["categoryObjectId", "activeCategory"] },
-                      ]
-                    : [];
+            const uncategorised = input.categoryId === null
+                ? [...linkedCategory(circleId), { $match: { "activeCategory.0": { $exists: false } } }]
+                : [];
             const rows = await documents
                 .aggregate<RepositoryDocument>([
                     { $match: filter },
@@ -336,25 +349,40 @@ export function createRepositoryCatalog({
         async listCategories(viewer: string | undefined, circleId: string, options: unknown) {
             await guard(viewer, circleId, { action: "list" });
             const { offset, limit } = parseInput(pages, options);
-            const rows = await categories
-                .find(activeCategory(circleId))
-                .sort({ nameKey: 1, _id: 1 })
-                .skip(offset)
-                .limit(limit + 1)
-                .toArray();
+            const [rows, counts] = await Promise.all([
+                categories.find(activeCategory(circleId))
+                    .sort({ nameKey: 1, _id: 1 })
+                    .skip(offset)
+                    .limit(limit + 1)
+                    .toArray(),
+                offset === 0 ? categoryCounts(circleId) : undefined,
+            ]);
             return {
                 categories: rows.slice(0, limit).map(({ _id, name }) => ({ id: _id.toHexString(), name })),
                 hasMore: rows.length > limit,
+                counts,
             };
         },
         async createCategory(viewer: string | undefined, circleId: string, value: unknown) {
             await guard(viewer, circleId, { action: "create-category" });
             const name = parseInput(repositoryCategoryName, value);
             await categoryNamesIndex();
+            const id = new ObjectId();
+            const admission = await quota.beginCategoryCreation(circleId, id);
+            if (admission === "reconciliation") throw new RepositoryError(REPOSITORY_STORAGE_RECONCILIATION_REQUIRED);
+            if (!admission) {
+                throw new RepositoryError("Category creation is busy or Circle deletion is in progress. Retry in a moment.");
+            }
+            try {
+                await guard(viewer, circleId, { action: "create-category" });
+            } catch (error) {
+                await quota.finishCategoryCreation(circleId, id);
+                throw error;
+            }
             try {
                 const date = now();
-                const { insertedId } = await categories.insertOne({
-                    _id: new ObjectId(),
+                await categories.insertOne({
+                    _id: id,
                     circleId,
                     name,
                     nameKey: name.normalize("NFKC").toLowerCase(),
@@ -362,11 +390,17 @@ export function createRepositoryCatalog({
                     updatedAt: date,
                     deletedAt: null,
                 });
-                return { id: insertedId.toHexString(), name };
             } catch (error) {
-                if (isDuplicateRepositoryKey(error)) throw new RepositoryError("Category name already exists.");
-                throw error;
+                // An unknown write outcome keeps its admission claim until an administrator fences the ID.
+                if (!isDuplicateRepositoryKey(error)) throw error;
+                await quota.finishCategoryCreation(circleId, id);
+                if (await categories.findOne({ _id: id, repositoryCategoryCancelled: true }, { projection: { _id: 1 } })) {
+                    throw new RepositoryError("Category creation was cancelled by an administrator.");
+                }
+                throw new RepositoryError("Category name already exists.");
             }
+            await quota.finishCategoryCreation(circleId, id);
+            return { id: id.toHexString(), name };
         },
         async renameCategory(viewer: string | undefined, circleId: string, categoryId: unknown, value: unknown) {
             await guard(viewer, circleId, { action: "manage-catalog" });
@@ -402,25 +436,30 @@ export function createRepositoryCatalog({
             const document = await target(circleId, documentId);
             const recycledByDid = await guard(viewer, circleId, { action: "recycle", document });
             const recycledAt = now();
+            const recycleId = new ObjectId().toHexString();
             const result = await documents.updateOne(activeDocument(scopeDocument(circleId, documentId)), {
                 $set: {
                     lifecycle: {
                         state: "recycled",
                         recycledAt,
                         recycledByDid,
-                        recycleId: new ObjectId().toHexString(),
+                        recycleId,
                         purgeAfter: new Date(recycledAt.getTime() + REPOSITORY_RETENTION_MS),
                     },
                     updatedAt: recycledAt,
                 },
             });
             if (!result.matchedCount) throw new RepositoryError();
+            return { recycleId };
         },
-        async restore(viewer: string | undefined, circleId: string, documentId: unknown) {
+        async restore(viewer: string | undefined, circleId: string, documentId: unknown, expectedRecycleId?: unknown) {
             await guard(viewer, circleId, { action: "manage-recycle-bin" });
             const document = await target(circleId, documentId);
             await guard(viewer, circleId, { action: "restore", document });
-            if (document.lifecycle.state !== "recycled") throw new RepositoryError();
+            if (document.lifecycle.state !== "recycled" ||
+                (expectedRecycleId !== undefined && document.lifecycle.recycleId !== parseRepositoryId(expectedRecycleId))) {
+                throw new RepositoryError();
+            }
             const filter = {
                 ...scopeDocument(circleId, documentId),
                 "lifecycle.state": "recycled",

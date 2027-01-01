@@ -23,6 +23,7 @@ export type CategoryMutation = Awaited<ReturnType<typeof createRepositoryCategor
 export type UploadResult = { ok: true; result: { id: string } } | { ok: false; message: string };
 export type RepositoryPermissions = NonNullable<Awaited<ReturnType<typeof getRepositoryAccess>>>;
 export type LibraryDocument = Successful<DocumentResult>["documents"][number];
+export type LibraryCategoryCounts = NonNullable<Successful<CategoryResult>["counts"]>;
 export type LibraryCategory = Successful<CategoryResult>["categories"][number];
 export type LibraryUsage = Successful<UsageResult>;
 export type RepositorySort = "newest" | "oldest" | "title";
@@ -46,7 +47,7 @@ export function addUploadFiles(queue: UploadItem[], files: File[], newId = () =>
             break;
         }
         if (file.size > REPOSITORY_MAX_FILE_BYTES) {
-            errors.push(file.name + " exceeds 25 MiB.");
+            errors.push(file.name + " exceeds " + formatRepositorySize(REPOSITORY_MAX_FILE_BYTES) + ".");
             continue;
         }
         if (!file.size || !getRepositoryFilenameType(file.name)) {
@@ -131,9 +132,9 @@ export const repositoryPreviewUrl = (document: Pick<LibraryDocument, "contentTyp
     imageTypes.has(document.contentType) ? privateRepositoryUrl(document.downloadUrl) : undefined;
 
 export function formatRepositorySize(bytes: number): string {
-    if (bytes < 1024) return bytes + " B";
-    if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + " KiB";
-    return (bytes / 1024 ** 2).toFixed(1) + " MiB";
+    if (bytes < 1_000) return bytes + " B";
+    if (bytes < 1_000_000) return (bytes / 1_000).toFixed(1) + " KB";
+    return (bytes / 1_000_000).toFixed(1) + " MB";
 }
 
 export function repositoryStorageState(usage: LibraryUsage) {

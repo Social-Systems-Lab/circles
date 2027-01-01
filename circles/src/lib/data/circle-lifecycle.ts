@@ -4,6 +4,7 @@ import { isSuperAdminDid } from "@/lib/auth/superadmin";
 import { circleModerationStatusSchema, type CircleModerationStatus } from "@/models/models";
 import { ObjectId } from "mongodb";
 import { circleModerationTransitions, getCircleModerationStatus } from "@/lib/data/circle-lifecycle-rules";
+import { recoverCircleRepositoryPublication, repositoryPublicationIdle } from "./repository-publication";
 import { sendCircleModerationMessage } from "@/lib/data/circle-moderation-messaging";
 
 export async function sendCircleModerationMessageBestEffort(
@@ -98,10 +99,12 @@ export async function changeCircleModerationStatus(input: {
         details,
     });
 
+    await recoverCircleRepositoryPublication(input.circleId);
     const changedAt = new Date();
     const result = await Circles.updateOne(
         {
             _id: new ObjectId(input.circleId),
+            ...repositoryPublicationIdle,
             $or: [
                 { moderationStatus: previousStatus },
                 ...(previousStatus === "active" ? [{ moderationStatus: { $exists: false } }] : []),

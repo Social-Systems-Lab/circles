@@ -1,18 +1,21 @@
 "use server";
 
 import { getAuthenticatedUserDid } from "@/lib/auth/auth";
-import { Circles, PrivateMediaCollection, RepositoryCategories, RepositoryDocuments, RepositoryQuotas } from "@/lib/data/db";
+import { Members, Circles, PrivateMediaCollection, RepositoryCategories, RepositoryDocuments, RepositoryQuotas } from "@/lib/data/db";
 import { createRepositoryCatalog, RepositoryError, parseRepositoryId } from "@/lib/data/repository-catalog";
 import { createRepositoryQuotaStore } from "@/lib/data/repository-quota";
 import { createRepositoryPurge } from "@/lib/data/repository-purge";
+import { createRepositoryPublication } from "@/lib/data/repository-publication";
 import { createRepositoryUploads } from "@/lib/data/repository-upload";
 
+const quota = createRepositoryQuotaStore(RepositoryQuotas, RepositoryDocuments, PrivateMediaCollection);
 const catalog = createRepositoryCatalog({
     documents: RepositoryDocuments,
     categories: RepositoryCategories,
     media: PrivateMediaCollection,
+    quota,
 });
-const quota = createRepositoryQuotaStore(RepositoryQuotas);
+
 const purge = createRepositoryPurge({
     catalog,
     quota,
@@ -21,6 +24,7 @@ const purge = createRepositoryPurge({
     findCircle: (_id) => Circles.findOne({ _id }, { projection: { _id: 1 } }),
 });
 const uploads = createRepositoryUploads({
+    publication: createRepositoryPublication(Circles, Members, RepositoryDocuments, PrivateMediaCollection),
     catalog,
     quota,
     documents: RepositoryDocuments,
@@ -82,8 +86,8 @@ export async function recycleRepositoryDocument(circleId: string, documentId: st
     return run(circleId, (did, id) => catalog.recycle(did, id, documentId));
 }
 
-export async function restoreRepositoryDocument(circleId: string, documentId: string) {
-    return run(circleId, (did, id) => catalog.restore(did, id, documentId));
+export async function restoreRepositoryDocument(circleId: string, documentId: string, recycleId?: string) {
+    return run(circleId, (did, id) => catalog.restore(did, id, documentId, recycleId));
 }
 
 export async function permanentlyDeleteRepositoryDocument(circleId: string, documentId: string) {

@@ -16,7 +16,11 @@ import { Label } from "@/components/ui/label";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import { Circle } from "@/models/models";
-import { deleteCircleAction, getCircleDeletionStatsAction } from "@/components/modules/circles/actions";
+import {
+    deleteCircleAction,
+    getCircleDeletionStatsAction,
+    manageRepositoryDeletionAction,
+} from "@/components/modules/circles/actions";
 import { useAtom } from "jotai";
 import { userAtom } from "@/lib/data/atoms";
 import { getUserPrivateAction } from "@/components/modules/home/actions";
@@ -29,6 +33,8 @@ export function DeleteCircleButton({ circle }: DeleteCircleButtonProps) {
     const [isDialogOpen, setIsDialogOpen] = useState(false);
     const [confirmationText, setConfirmationText] = useState("");
     const [isDeleting, setIsDeleting] = useState(false);
+    const [isUpdatingRepository, setIsUpdatingRepository] = useState(false);
+    const disabled = isDeleting || isUpdatingRepository || confirmationText !== circle.name;
     const [isLoadingStats, setIsLoadingStats] = useState(false);
     const [deletionStats, setDeletionStats] = useState<{
         membersCount: number;
@@ -120,6 +126,22 @@ export function DeleteCircleButton({ circle }: DeleteCircleButtonProps) {
         }
     };
 
+    const manageRepositoryDeletion = async (operation: "clear-categories" | "resume-uploads") => {
+        setIsUpdatingRepository(true);
+        try {
+            const result = await manageRepositoryDeletionAction(circle._id!, confirmationText, operation);
+            toast({
+                title: result.success ? "Repository" : "Repository maintenance failed",
+                description: result.message,
+                variant: result.success ? "default" : "destructive",
+            });
+        } catch {
+            toast({ title: "Repository maintenance failed", variant: "destructive" });
+        } finally {
+            setIsUpdatingRepository(false);
+        }
+    };
+
     return (
         <div className="mt-6 border-t border-red-200 pt-6">
             <div className="rounded-md bg-red-50 p-4">
@@ -204,16 +226,35 @@ export function DeleteCircleButton({ circle }: DeleteCircleButtonProps) {
                                 />
                             </div>
                         </div>
+                        <div className="mt-4 space-y-2 border-t pt-3">
+                            <p className="text-sm text-muted-foreground">
+                                Clearing categories moves their files to Uncategorised.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={disabled}
+                                    onClick={() => manageRepositoryDeletion("clear-categories")}
+                                >
+                                    Clear Repository categories
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={disabled}
+                                    onClick={() => manageRepositoryDeletion("resume-uploads")}
+                                >
+                                    Resume Repository uploads
+                                </Button>
+                            </div>
+                        </div>
                     </div>
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setIsDialogOpen(false)} disabled={isDeleting}>
                             Cancel
                         </Button>
-                        <Button
-                            variant="destructive"
-                            onClick={handleDelete}
-                            disabled={isDeleting || confirmationText !== circle.name}
-                        >
+                        <Button variant="destructive" onClick={handleDelete} disabled={disabled}>
                             {isDeleting ? "Deleting..." : "Delete Circle"}
                         </Button>
                     </DialogFooter>

@@ -2,6 +2,7 @@ import { ObjectId, type Collection, type Filter } from "mongodb";
 import type { Circle, PrivateMedia } from "@/models/models";
 import { REPOSITORY_MEDIA_RESOURCE, repositoryDocumentSchema, type RepositoryDocument } from "@/models/repository";
 import { repositoryMediaMatchesDocument } from "./repository-access";
+import { retireRepositoryMedia } from "./repository-media-publication";
 import { RepositoryError, parseRepositoryId, type createRepositoryCatalog } from "./repository-catalog";
 import { isValidPrivateMediaRecordStorage, repositoryPrivateObjects, requireRepositoryBucket } from "./private-media";
 import {
@@ -123,7 +124,7 @@ export function createRepositoryPurge({
         if (lifecycle.state === "recycled") {
             const date = now();
             if (automatic && purgeDeadline(lifecycle) > date.getTime()) return false;
-            const linked = await media.findOne({ _id: mediaId });
+            const linked = await media.findOne({ _id: mediaId, repositoryMediaRetired: { $ne: true } });
             if (!linked || !validMedia(linked, document)) return false;
             const claimed = {
                 state: "purging" as const,
@@ -149,7 +150,7 @@ export function createRepositoryPurge({
         }
         if (lifecycle.state !== "purging") return false;
         const claim = { ...scope, "lifecycle.state": "purging" as const, "lifecycle.claimId": lifecycle.claimId };
-        const linked = await media.findOne({ _id: mediaId });
+        const linked = await media.findOne({ _id: mediaId, repositoryMediaRetired: { $ne: true } });
         // Older claims can be adopted only while the full canonical media record still exists.
         const object = lifecycle.object ?? (linked && { bucket: linked.bucket, objectKey: linked.objectKey });
         if (!object || object.bucket !== requireRepositoryBucket()) return false;
@@ -179,8 +180,7 @@ export function createRepositoryPurge({
             if (!result.matchedCount) return false;
         }
 
-        await media.deleteOne({ ...canonical, conversationId: { $exists: false } });
-        if (await media.findOne({ _id: mediaId })) return false;
+        await retireRepositoryMedia(media, mediaId, [{ ...canonical, conversationId: { $exists: false } }]);
         const tombstone: PurgeTombstone = {
             _id: document._id,
             circleId,

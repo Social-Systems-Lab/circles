@@ -6,8 +6,8 @@ import type { getRepositoryAccess } from "@/lib/data/repository-access";
 
 type Permissions = NonNullable<Awaited<ReturnType<typeof getRepositoryAccess>>>;
 const circleId = "0123456789abcdef01234567";
-const member: Permissions = { canReview: false, canManage: false, canRecycle: false };
-const administrator: Permissions = { canReview: true, canManage: true, canRecycle: true };
+const member: Permissions = { canReview: false, canUpload: false, canManage: false, canRecycle: false };
+const administrator: Permissions = { canReview: true, canUpload: true, canManage: true, canRecycle: true };
 let access: { circleId: string; permissions: Permissions } | null;
 const reads: string[] = [];
 

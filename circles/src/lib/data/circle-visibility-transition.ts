@@ -1,3 +1,4 @@
+import { recoverCircleRepositoryPublication, repositoryPublicationIdle } from "./repository-publication";
 import type { Circle, CircleType, CircleVisibility } from "@/models/models";
 import { circleVisibilitySchema } from "@/models/models";
 import { getCircleVisibility } from "@/lib/data/circle-visibility-policy";
@@ -72,8 +73,9 @@ const defaultDependencies: CircleVisibilityTransitionDependencies = {
         const visibilityCondition = visibilityWasPresent
             ? { visibility: observedVisibility }
             : { visibility: { $exists: false } };
+        await recoverCircleRepositoryPublication(circleId);
         return Circles.updateOne(
-            { _id: new ObjectId(circleId), ...visibilityCondition },
+            { _id: new ObjectId(circleId), ...visibilityCondition, ...repositoryPublicationIdle },
             { $set: { visibility: targetVisibility } },
         );
     },

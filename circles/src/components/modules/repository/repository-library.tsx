@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     Download,
     FileImage,
@@ -8,11 +8,13 @@ import {
     FileText,
     FileType,
     Folder,
+    FolderOpen,
     MoreHorizontal,
     Presentation,
     Search,
     Trash2,
     Upload,
+    X,
 } from "lucide-react";
 import {
     createRepositoryCategory,
@@ -39,6 +41,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/components/ui/use-toast";
 import { repositoryOfficeTypes } from "@/lib/data/repository-file-types";
 import {
@@ -57,6 +60,7 @@ import {
     type CategoryResult,
     type DocumentResult,
     type LibraryCategory,
+    type LibraryCategoryCounts,
     type LibraryDocument,
     type RecycleResult,
     type RepositoryPermissions,
@@ -66,6 +70,7 @@ import {
 
 const PAGE_SIZE = 25;
 const LAST_OFFSET = 10_000;
+const SEARCH_DELAY = 250;
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 type Query = { search: string; category: string; sort: RepositorySort; offset: number };
@@ -208,6 +213,62 @@ function PreviewDialog({ document, close }: { document: LibraryDocument; close: 
     );
 }
 
+function RepositoryFolders({
+    categories,
+    counts,
+    selected,
+    canReview,
+    select,
+}: {
+    categories: LibraryCategory[];
+    counts: LibraryCategoryCounts | undefined;
+    selected: string;
+    canReview: boolean;
+    select: (id: string) => void;
+}) {
+    const folders = [
+        { id: "all", name: "All files", count: counts?.all },
+        ...categories.map((category) => ({
+            ...category,
+            count: counts && (counts.byCategory[category.id] ?? 0),
+        })),
+        { id: "uncategorised", name: "Uncategorised", count: counts?.uncategorised },
+        ...(canReview ? [{ id: "bin", name: "Recycle bin", count: undefined }] : []),
+    ];
+    return (
+        <nav aria-label="Repository folders" className="min-w-0">
+            <div className="space-y-1 md:hidden">
+                <Label htmlFor="repository-folder">Folder</Label>
+                <select id="repository-folder" className={repositorySelectClass}
+                    value={selected} onChange={(event) => select(event.target.value)}>
+                    {folders.map(({ id, name, count }) => (
+                        <option key={id} value={id}>{name}{count === undefined ? "" : " (" + count + ")"}</option>
+                    ))}
+                </select>
+            </div>
+            <ul className="hidden max-h-[60vh] space-y-1 overflow-y-auto rounded-lg border bg-card p-2 md:block">
+                {folders.map(({ id, name, count }) => {
+                    const Icon = id === "bin" ? Trash2 : id === selected ? FolderOpen : Folder;
+                    return (
+                        <li key={id} className={id === "bin" ? "border-t pt-1" : undefined}>
+                            <Button type="button" size="sm" variant={id === selected ? "secondary" : "ghost"}
+                                aria-current={id === selected ? "true" : undefined}
+                                className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal px-2 py-1.5 text-left"
+                                onClick={() => select(id)}>
+                                <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <span className="min-w-0 flex-1 break-words">{name}</span>
+                                {count !== undefined && (
+                                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{count}</span>
+                                )}
+                            </Button>
+                        </li>
+                    );
+                })}
+            </ul>
+        </nav>
+    );
+}
+
 export function RepositoryLibrary({ circleId, permissions, initialDocuments, initialCategories, initialUsage }: Props) {
     const { toast } = useToast();
     const [search, setSearch] = useState("");
@@ -216,9 +277,11 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
     const [documents, setDocuments] = useState<DocumentResult>(initialDocuments);
     const [loading, setLoading] = useState(false);
     const documentRequest = useRef(0);
+    const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const [categories, setCategories] = useState<LibraryCategory[]>(
         initialCategories.ok ? initialCategories.result.categories : [],
     );
+    const [counts, setCounts] = useState(initialCategories.ok ? initialCategories.result.counts : undefined);
     const [categoryError, setCategoryError] = useState(initialCategories.ok ? "" : initialCategories.message);
     const categoryRequest = useRef(0);
     const [usage, setUsage] = useState(initialUsage);
@@ -229,46 +292,62 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
     const [binLoading, setBinLoading] = useState(false);
     const binRequest = useRef(0);
     const [restoring, setRestoring] = useState<string>();
+    const restoreInProgress = useRef(false);
+    const currentBinOffset = useRef(0);
     const [deleting, setDeleting] = useState<{ id: string; title: string }>();
     const [recovering, setRecovering] = useState(false);
     const recoveryCursor = useRef<string | undefined>(undefined);
     const [uploadOpen, setUploadOpen] = useState(false);
+    const [droppedFiles, setDroppedFiles] = useState<File[]>();
+    const [dragging, setDragging] = useState(false);
     const uploadTrigger = useRef<HTMLButtonElement>(null);
     const [categoriesOpen, setCategoriesOpen] = useState(false);
     const [selected, setSelected] = useState<{ action: "edit" | "recycle" | "preview"; document: LibraryDocument }>();
 
-    async function loadDocuments(next: Query, stepBackOnEmpty = false) {
+    function loadDocuments(next: Query, stepBackOnEmpty = false, delay = 0) {
+        clearTimeout(searchTimer.current);
         const request = ++documentRequest.current;
         currentQuery.current = next;
         setQuery(next);
         setLoading(true);
-        try {
-            const categoryId =
-                next.category === "all" ? undefined : next.category === "uncategorised" ? null : next.category;
-            const result = await listRepositoryDocuments(circleId, {
-                search: next.search,
-                categoryId,
-                sort: next.sort,
-                offset: next.offset,
-            });
-            if (request === documentRequest.current) {
+
+        async function fetchDocuments() {
+            try {
+                const categoryId =
+                    next.category === "all" ? undefined : next.category === "uncategorised" ? null : next.category;
+                const result = await listRepositoryDocuments(circleId, {
+                    search: next.search,
+                    categoryId,
+                    sort: next.sort,
+                    offset: next.offset,
+                });
+                if (request !== documentRequest.current) return;
                 if (stepBackOnEmpty && next.offset && result.ok && !result.result.documents.length) {
-                    void loadDocuments({ ...next, offset: next.offset - PAGE_SIZE }, true);
+                    loadDocuments({ ...next, offset: next.offset - PAGE_SIZE }, true);
                     return;
                 }
                 setDocuments(result);
+            } catch {
+                if (request === documentRequest.current)
+                    setDocuments({ ok: false, message: "Could not load the documents." });
+            } finally {
+                if (request === documentRequest.current) setLoading(false);
             }
-        } catch {
-            if (request === documentRequest.current)
-                setDocuments({ ok: false, message: "Could not load the documents." });
-        } finally {
-            if (request === documentRequest.current) setLoading(false);
         }
+
+        if (delay) searchTimer.current = setTimeout(() => void fetchDocuments(), delay);
+        else void fetchDocuments();
     }
+
+    useEffect(() => () => {
+        clearTimeout(searchTimer.current);
+        documentRequest.current += 1;
+    }, []);
 
     const loadCategories = useCallback(async () => {
         const request = ++categoryRequest.current;
         const all: LibraryCategory[] = [];
+        let nextCounts: LibraryCategoryCounts | undefined;
         try {
             for (let offset = 0; offset <= LAST_OFFSET; offset += 50) {
                 const result = await listRepositoryCategories(circleId, { offset, limit: 50 });
@@ -277,10 +356,12 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                     setCategoryError(result.message);
                     return;
                 }
+                if (offset === 0) nextCounts = result.result.counts;
                 all.push(...result.result.categories);
                 if (!result.result.hasMore) break;
             }
             setCategories(all);
+            setCounts(nextCounts);
             setCategoryError("");
         } catch {
             if (request === categoryRequest.current) setCategoryError("Could not load the categories.");
@@ -306,6 +387,7 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
     async function loadBin(offset: number, stepBackOnEmpty = false) {
         const request = ++binRequest.current;
         setBinOffset(offset);
+        currentBinOffset.current = offset;
         setBinLoading(true);
         try {
             const result = await listRecycledRepositoryDocuments(circleId, { offset });
@@ -324,7 +406,8 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
     }
 
     function refreshDocuments() {
-        void loadDocuments(currentQuery.current, true);
+        loadDocuments(currentQuery.current, true);
+        void loadCategories();
     }
 
     async function createCategory(name: string) {
@@ -338,22 +421,24 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
         return result;
     }
 
-    async function restore(id: string) {
-        if (!permissions.canRecycle || restoring) return;
+    async function restore(id: string, recycleId?: string) {
+        if (!permissions.canRecycle || restoreInProgress.current) return;
+        restoreInProgress.current = true;
         setRestoring(id);
         try {
-            const result = await restoreRepositoryDocument(circleId, id);
+            const result = await restoreRepositoryDocument(circleId, id, recycleId);
             if (!result.ok) {
                 toast({ title: "Could not restore", description: result.message, variant: "destructive" });
                 return;
             }
             toast({ title: "Document restored" });
-            void loadBin(binOffset, true);
+            void loadBin(currentBinOffset.current, true);
             refreshDocuments();
             void loadUsage();
         } catch {
             toast({ title: "Could not restore the document", variant: "destructive" });
         } finally {
+            restoreInProgress.current = false;
             setRestoring(undefined);
         }
     }
@@ -380,9 +465,25 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
         }
     }
 
-    function searchDocuments(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        void loadDocuments({ ...currentQuery.current, search: search.trim(), offset: 0 });
+    function changeSearch(value: string, immediate = false) {
+        setSearch(value);
+        const term = value.trim();
+        loadDocuments({ ...currentQuery.current, search: term, offset: 0 }, false,
+            term && !immediate ? SEARCH_DELAY : 0);
+    }
+
+    function changeFolder(id: string) {
+        if (id === "bin") {
+            if (!permissions.canReview) return;
+            setShowBin(true);
+            void loadBin(0);
+            void loadUsage();
+            return;
+        }
+        setShowBin(false);
+        if (id !== currentQuery.current.category) {
+            loadDocuments({ ...currentQuery.current, category: id, offset: 0 });
+        }
     }
 
     const categoryNames = new Map(categories.map(({ id, name }) => [id, name]));
@@ -390,67 +491,54 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
     const showManagement = permissions.canManage || permissions.canRecycle;
 
     return (
-        <main className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-6 sm:py-8">
-            <header className="flex flex-wrap items-center justify-between gap-3">
+        <main className="mx-auto grid w-full max-w-6xl gap-5 px-4 py-6 sm:py-8 md:grid-cols-[13rem_minmax(0,1fr)] md:items-start">
+            <header className="flex flex-wrap items-center justify-between gap-3 md:col-span-2">
                 <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Repository</h1>
-                {permissions.canManage && (
+                {(permissions.canManage || permissions.canUpload) && (
                     <div className="flex flex-wrap gap-2">
-                        <Button variant="outline" onClick={() => setCategoriesOpen(true)}>
-                            <Folder className="mr-2 h-4 w-4" aria-hidden="true" /> Manage categories
-                        </Button>
-                        <Button ref={uploadTrigger} onClick={() => setUploadOpen(true)}>
-                            <Upload className="mr-2 h-4 w-4" aria-hidden="true" /> Upload files
-                        </Button>
+                        {permissions.canManage && (
+                            <Button variant="outline" onClick={() => setCategoriesOpen(true)}>
+                                <Folder className="mr-2 h-4 w-4" aria-hidden="true" /> Manage categories
+                            </Button>
+                        )}
+                        {permissions.canUpload && (
+                            <Button ref={uploadTrigger} onClick={() => setUploadOpen(true)}>
+                                <Upload className="mr-2 h-4 w-4" aria-hidden="true" /> Upload files
+                            </Button>
+                        )}
                     </div>
                 )}
             </header>
 
-            {permissions.canReview &&
-                usage &&
-                (usage.ok ? (
-                    <div>
-                        <RepositoryStorage usage={usage.result} />
-                        {permissions.canRecycle && usage.result.reservedBytes > 0 && (
-                            <Button size="sm" variant="ghost" disabled={recovering} onClick={() => void checkPendingUploads()}>
-                                {recovering ? "Checking…" : "Check pending uploads"}
-                            </Button>
-                        )}
-                    </div>
-                ) : (
-                    <ResultsError message={usage.message} retry={() => void loadUsage()} />
-                ))}
-
-            {permissions.canReview && (
-                <div aria-label="Repository views" role="group" className="flex flex-wrap gap-2 border-b pb-3">
-                    <Button
-                        size="sm"
-                        variant={showBin ? "ghost" : "secondary"}
-                        aria-pressed={!showBin}
-                        onClick={() => setShowBin(false)}
-                    >
-                        Library
-                    </Button>
-                    <Button
-                        size="sm"
-                        variant={showBin ? "secondary" : "ghost"}
-                        aria-pressed={showBin}
-                        onClick={() => {
-                            setShowBin(true);
-                            void loadBin(0);
-                            void loadUsage();
-                        }}
-                    >
-                        <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" /> Recycle bin
-                    </Button>
+            {permissions.canReview && usage && (
+                <div className="md:col-span-2">
+                    {usage.ok ? (
+                        <>
+                            <RepositoryStorage usage={usage.result} />
+                            {permissions.canRecycle && usage.result.reservedBytes > 0 && (
+                                <Button size="sm" variant="ghost" disabled={recovering} onClick={() => void checkPendingUploads()}>
+                                    {recovering ? "Checking…" : "Check pending uploads"}
+                                </Button>
+                            )}
+                        </>
+                    ) : (
+                        <ResultsError message={usage.message} retry={() => void loadUsage()} />
+                    )}
                 </div>
             )}
 
+            <div className="min-w-0 space-y-2">
+                <RepositoryFolders categories={categories} counts={counts}
+                    selected={showBin ? "bin" : query.category}
+                    canReview={permissions.canReview} select={changeFolder} />
+                {categoryError && <ResultsError message={categoryError} retry={() => void loadCategories()} />}
+            </div>
             {showBin && permissions.canReview ? (
-                <section className="space-y-3" aria-label="Recycle bin">
+                <section className="min-w-0 space-y-3" aria-label="Recycle bin">
                     <h2 className="text-lg font-semibold">Recycle bin</h2>
                     <p className="text-sm text-muted-foreground">
-                        Files count towards storage until cleanup is confirmed. You can restore them before the retention
-                        deadline, unless permanent deletion has started.
+                        Files can be restored for 30 days unless permanent deletion has started.
+                        They count towards storage until cleanup is confirmed.
                     </p>
                     {binLoading ? (
                         <ResultsLoading label="Loading recycled documents" />
@@ -533,47 +621,35 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                     )}
                 </section>
             ) : (
-                <section className="space-y-4" aria-label="Library">
-                    <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
-                        <form className="min-w-0 space-y-1" onSubmit={searchDocuments}>
+                <section className="min-w-0 space-y-4" aria-label="Library">
+                    <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,11rem)]">
+                        <form className="min-w-0 space-y-1" role="search"
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                changeSearch(search, true);
+                            }}>
                             <Label htmlFor="repository-search">Search files</Label>
-                            <div className="flex gap-2">
+                            <div className="relative">
+                                <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground"
+                                    aria-hidden="true" />
                                 <Input
                                     id="repository-search"
                                     type="search"
                                     value={search}
-                                    placeholder="Search Repository"
+                                    placeholder={query.category === "all" ? "Search all files" : "Search this folder"}
                                     maxLength={100}
-                                    onChange={(event) => setSearch(event.target.value)}
+                                    className="px-9 [&::-webkit-search-cancel-button]:hidden"
+                                    onChange={(event) => changeSearch(event.target.value)}
                                 />
-                                <Button type="submit" variant="outline" size="icon" aria-label="Search">
-                                    <Search className="h-4 w-4" aria-hidden="true" />
-                                </Button>
+                                {search && (
+                                    <button type="button" aria-label="Clear search"
+                                        className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-muted-foreground hover:text-foreground"
+                                        onClick={() => changeSearch("")}>
+                                        <X className="h-4 w-4" aria-hidden="true" />
+                                    </button>
+                                )}
                             </div>
                         </form>
-                        <div className="space-y-1">
-                            <Label htmlFor="repository-filter">Category</Label>
-                            <select
-                                id="repository-filter"
-                                className={repositorySelectClass}
-                                value={query.category}
-                                onChange={(event) =>
-                                    void loadDocuments({
-                                        ...currentQuery.current,
-                                        category: event.target.value,
-                                        offset: 0,
-                                    })
-                                }
-                            >
-                                <option value="all">All files</option>
-                                <option value="uncategorised">Uncategorised</option>
-                                {categories.map(({ id, name }) => (
-                                    <option key={id} value={id}>
-                                        {name}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
                         <div className="space-y-1">
                             <Label htmlFor="repository-sort">Sort by</Label>
                             <select
@@ -595,7 +671,6 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                         </div>
                     </div>
 
-                    {categoryError && <ResultsError message={categoryError} retry={() => void loadCategories()} />}
                     {loading ? (
                         <ResultsLoading label="Loading documents" />
                     ) : !documents.ok ? (
@@ -603,20 +678,40 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                     ) : (
                         <>
                             {!documents.result.documents.length ? (
-                                <div className="rounded-lg border border-dashed p-8 text-center">
-                                    <Folder className="mx-auto mb-2 h-6 w-6 text-muted-foreground" aria-hidden="true" />
+                                <div className={"rounded-lg border border-dashed p-8 text-center " +
+                                    (dragging ? "border-primary bg-primary/5" : "bg-muted/20")}
+                                    onDragOver={permissions.canUpload && query.category === "all" && !query.search
+                                        ? (event) => {
+                                            if (!event.dataTransfer.types.includes("Files")) return;
+                                            event.preventDefault();
+                                            setDragging(true);
+                                        } : undefined}
+                                    onDragLeave={() => setDragging(false)}
+                                    onDrop={permissions.canUpload && query.category === "all" && !query.search
+                                        ? (event) => {
+                                            event.preventDefault();
+                                            setDragging(false);
+                                            if (!event.dataTransfer.files.length) return;
+                                            setDroppedFiles(Array.from(event.dataTransfer.files));
+                                            setUploadOpen(true);
+                                        } : undefined}>
+                                    <FolderOpen className="mx-auto mb-3 h-7 w-7 text-muted-foreground" aria-hidden="true" />
                                     <p className="font-medium">
-                                        {query.search || query.category !== "all"
-                                            ? "No matching files"
-                                            : "No files yet"}
+                                        {query.search ? "No matching files" : "No documents yet"}
                                     </p>
-                                    <p className="mt-1 text-sm text-muted-foreground">
-                                        {query.search || query.category !== "all"
-                                            ? "Try a different search or category."
-                                            : permissions.canManage
-                                              ? "Upload a file to get started."
-                                              : "Files shared here will appear in this library."}
-                                    </p>
+                                    {permissions.canUpload && query.category === "all" && !query.search ? (
+                                        <>
+                                            <p className="mt-1 text-sm text-muted-foreground">Drag files here to upload</p>
+                                            <Button type="button" size="sm" variant="outline" className="mt-3"
+                                                onClick={() => setUploadOpen(true)}>
+                                                Choose files
+                                            </Button>
+                                        </>
+                                    ) : (
+                                        <p className="mt-1 text-sm text-muted-foreground">
+                                            {query.search ? "Try a different search or folder." : "Files shared here will appear in this folder."}
+                                        </p>
+                                    )}
                                 </div>
                             ) : (
                                 <ul className="divide-y rounded-lg border bg-card" aria-label="Documents">
@@ -714,12 +809,13 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                 </section>
             )}
 
-            {permissions.canManage && (
+            {permissions.canUpload && (
                 <RepositoryUploadDialog
                     open={uploadOpen}
                     onOpenChange={setUploadOpen}
                     categories={categories}
-                    createCategory={createCategory}
+                    createCategory={permissions.canManage ? createCategory : undefined}
+                    droppedFiles={droppedFiles}
                     submit={(form) => postRepositoryUpload(circleId, form)}
                     restoreFocus={() => uploadTrigger.current?.focus()}
                     onBatchComplete={(successes) => {
@@ -769,6 +865,7 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                     document={selected.document}
                     categories={categories}
                     close={closeSelection}
+                    createCategory={createCategory}
                     save={async (changes) => {
                         const result = await editRepositoryDocument(circleId, selected.document.id, changes);
                         if (result.ok) {
@@ -788,7 +885,17 @@ export function RepositoryLibrary({ circleId, permissions, initialDocuments, ini
                         if (result.ok) {
                             refreshDocuments();
                             void loadUsage();
-                            toast({ title: "Moved to recycle bin" });
+                            const id = selected.document.id;
+                            const { recycleId } = result.result;
+                            toast({
+                                title: "Moved to recycle bin",
+                                action: (
+                                    <ToastAction altText={"Restore " + selected.document.title}
+                                        onClick={() => void restore(id, recycleId)}>
+                                        Undo
+                                    </ToastAction>
+                                ),
+                            });
                         }
                         return result;
                     }}

@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent } from "react";
-import { Plus, Upload, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { CircleCheck, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -14,7 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { REPOSITORY_FILE_ACCEPT, REPOSITORY_MAX_BATCH_FILES } from "@/lib/data/repository-file-types";
+import { REPOSITORY_FILE_ACCEPT, REPOSITORY_MAX_BATCH_FILES, REPOSITORY_MAX_FILE_BYTES } from "@/lib/data/repository-file-types";
 import {
     addUploadFiles,
     formatRepositorySize,
@@ -24,13 +24,14 @@ import {
     type UploadItem,
     type UploadResult,
 } from "./repository-ui";
-import { CategoryOptions, repositorySelectClass } from "./repository-management";
+import { CategoryOptions, InlineRepositoryCategory, repositorySelectClass } from "./repository-management";
 
 type Props = {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     categories: LibraryCategory[];
-    createCategory: (name: string) => Promise<CategoryMutation>;
+    createCategory?: (name: string) => Promise<CategoryMutation>;
+    droppedFiles?: File[];
     submit: (data: FormData) => Promise<UploadResult>;
     onBatchComplete: (successes: number) => void;
     restoreFocus: () => void;
@@ -41,6 +42,7 @@ export function RepositoryUploadDialog({
     onOpenChange,
     categories,
     createCategory,
+    droppedFiles,
     submit,
     onBatchComplete,
     restoreFocus,
@@ -48,12 +50,10 @@ export function RepositoryUploadDialog({
     const [queue, setQueue] = useState<UploadItem[]>([]);
     const [selectionError, setSelectionError] = useState("");
     const [busy, setBusy] = useState(false);
-    const [addingCategory, setAddingCategory] = useState(false);
-    const [categoryName, setCategoryName] = useState("");
-    const [categoryMessage, setCategoryMessage] = useState("");
     const [categoryBusy, setCategoryBusy] = useState(false);
     const [dragging, setDragging] = useState(false);
     const running = useRef(false);
+    const receivedDrop = useRef<File[] | undefined>(undefined);
     const input = useRef<HTMLInputElement>(null);
     const formId = useId();
     const locked = busy || categoryBusy;
@@ -68,6 +68,14 @@ export function RepositoryUploadDialog({
         setQueue(next);
         setSelectionError(errors.join(" "));
     }
+
+    useEffect(() => {
+        if (!droppedFiles || receivedDrop.current === droppedFiles || locked) return;
+        receivedDrop.current = droppedFiles;
+        const { next, errors } = addUploadFiles(queue, droppedFiles);
+        setQueue(next);
+        setSelectionError(errors.join(" "));
+    }, [droppedFiles, locked, queue]);
 
     async function upload(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -87,22 +95,8 @@ export function RepositoryUploadDialog({
         }
     }
 
-    async function addCategory() {
-        if (locked || !categoryName.trim()) return;
-        setCategoryBusy(true);
-        setCategoryMessage("");
-        try {
-            const result = await createCategory(categoryName.trim());
-            setCategoryMessage(result.ok ? "Category added to the choices below." : result.message);
-            if (result.ok) setCategoryName("");
-        } catch {
-            setCategoryMessage("Could not create the category.");
-        } finally {
-            setCategoryBusy(false);
-        }
-    }
-
     const canSubmit = queue.some((item) => item.status === "pending" || item.status === "failed");
+    const completed = queue.length > 0 && !busy && !canSubmit;
     const isRetry = !queue.some((item) => item.status === "pending") && canSubmit;
 
     return (
@@ -127,7 +121,7 @@ export function RepositoryUploadDialog({
                 <DialogHeader>
                     <DialogTitle>Upload files</DialogTitle>
                     <DialogDescription>
-                        Add up to {REPOSITORY_MAX_BATCH_FILES} files, 25 MiB each. Supported types are PDF, DOCX,
+                        Add up to {REPOSITORY_MAX_BATCH_FILES} files, {formatRepositorySize(REPOSITORY_MAX_FILE_BYTES)} each. Supported types are PDF, DOCX,
                         XLSX, PPTX, TXT, CSV, JPEG, PNG, WebP and GIF.
                     </DialogDescription>
                 </DialogHeader>
@@ -176,53 +170,12 @@ export function RepositoryUploadDialog({
                             {selectionError}
                         </p>
                     )}
-                    {queue.some(({ status }) => status === "pending") && (
-                        <div>
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={locked}
-                                aria-expanded={addingCategory}
-                                aria-controls={formId + "-new-category"}
-                                onClick={() => setAddingCategory(!addingCategory)}
-                            >
-                                <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New category
-                            </Button>
-                            {addingCategory && (
-                                <div id={formId + "-new-category"} className="mt-2 flex flex-wrap items-end gap-2">
-                                    <div className="min-w-40 flex-1 space-y-1">
-                                        <Label htmlFor={formId + "-category-name"}>Category name</Label>
-                                        <Input
-                                            id={formId + "-category-name"}
-                                            value={categoryName}
-                                            maxLength={100}
-                                            disabled={locked}
-                                            onChange={(event) => setCategoryName(event.target.value)}
-                                            onKeyDown={(event) => {
-                                                if (event.key === "Enter") {
-                                                    event.preventDefault();
-                                                    void addCategory();
-                                                }
-                                            }}
-                                        />
-                                    </div>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        disabled={locked || !categoryName.trim()}
-                                        onClick={() => void addCategory()}
-                                    >
-                                        Add category
-                                    </Button>
-                                </div>
-                            )}
-                            {categoryMessage && (
-                                <p className="mt-1 text-sm text-muted-foreground" role="status">
-                                    {categoryMessage}
-                                </p>
-                            )}
-                        </div>
+                    {createCategory && queue.some(({ status }) => status === "pending") && (
+                        <InlineRepositoryCategory
+                            create={createCategory}
+                            disabled={locked}
+                            onBusyChange={setCategoryBusy}
+                        />
                     )}
                     <ul className="space-y-3" aria-label="Files to upload">
                         {queue.map((item) => {
@@ -241,7 +194,13 @@ export function RepositoryUploadDialog({
                                             <p className="font-medium">{item.file.name}</p>
                                             <p className="text-muted-foreground">
                                                 {formatRepositorySize(item.file.size)} ·{" "}
-                                                <span role="status">{status}</span>
+                                                <span role="status" className={item.status === "successful"
+                                                    ? "inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400"
+                                                    : undefined}>
+                                                    {item.status === "successful" &&
+                                                        <CircleCheck className="h-4 w-4" aria-hidden="true" />}
+                                                    {status}
+                                                </span>
                                             </p>
                                         </div>
                                         <Button
@@ -323,11 +282,13 @@ export function RepositoryUploadDialog({
                                 onOpenChange(false);
                             }}
                         >
-                            Close
+                            {completed ? "Done" : "Close"}
                         </Button>
-                        <Button type="submit" disabled={locked || !canSubmit}>
-                            {busy ? "Uploading…" : isRetry ? "Retry failed files" : "Upload files"}
-                        </Button>
+                        {!completed && (
+                            <Button type="submit" disabled={locked || !canSubmit}>
+                                {busy ? "Uploading…" : isRetry ? "Retry failed files" : "Upload files"}
+                            </Button>
+                        )}
                     </DialogFooter>
                 </form>
             </DialogContent>

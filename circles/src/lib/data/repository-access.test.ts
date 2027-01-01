@@ -16,6 +16,7 @@ import {
     defaultProjectModules,
     defaultUserModules,
     hiddenPublicModuleHandles,
+    getDefaultAccessRules,
     modules,
 } from "./constants";
 import { saveCircleOwnedFile } from "./circle-media-storage";
@@ -86,6 +87,7 @@ const read = { action: "read", document } as const;
 test("Repository registration stays hidden and opt-in", () => {
     assert.ok(modules.some((entry) => entry.handle === "repository"));
     assert.ok(hiddenPublicModuleHandles.includes("repository"));
+    assert.equal(getDefaultAccessRules(["repository"]).repository, undefined);
     for (const defaults of [defaultUserModules, defaultCircleModules, defaultProjectModules]) {
         assert.ok(!defaults.includes("repository"));
     }
@@ -107,12 +109,48 @@ test("the UI capabilities come from the same gated circle policy as Repository a
     ] as const) {
         assert.deepEqual(
             await getRepositoryAccess(viewer, circleId, access(circle, { ...member, userGroups: [role] })),
-            { canReview, canManage, canRecycle },
+            { canReview, canUpload: canManage, canManage, canRecycle },
         );
     }
     assert.deepEqual(await getRepositoryAccess(viewer, circleId, access({
         ...circle, circleType: "user", did: viewer, moderationStatus: "paused",
-    }, null)), { canReview: true, canManage: false, canRecycle: false });
+    }, null)), { canReview: true, canUpload: false, canManage: false, canRecycle: false });
+});
+
+test("first explicit View grants preserve built-in and group-less legacy membership", async () => {
+    const explicit: Circle = {
+        ...circle,
+        userGroups: [{ handle: "editors", name: "Editors", title: "Editor", description: "", accessLevel: 400 }],
+        accessRules: { repository: { view: ["admins", "moderators", "members"] } },
+    };
+    for (const userGroups of [["members"], ["moderators"], ["admins"], [], undefined]) {
+        const membership = { ...member, userGroups };
+        assert.deepEqual(await getRepositoryAccess(viewer, circleId, access(explicit, membership)),
+            await getRepositoryAccess(viewer, circleId, access(circle, membership)));
+    }
+    assert.equal(await getRepositoryAccess(viewer, circleId, access(explicit, null)), null);
+    assert.equal(await getRepositoryAccess(viewer, circleId, access({
+        ...explicit, accessRules: { repository: { view: ["admins", "moderators"] } },
+    }, { ...member, userGroups: [] })), null);
+});
+
+test("retired, unknown and malformed assignments do not gain explicit Followers access", async () => {
+    const explicit: Circle = {
+        ...circle,
+        retiredUserGroupHandles: ["retired"],
+        userGroups: [{ handle: "retired", name: "Retired", title: "Retired", description: "", accessLevel: 400 }],
+        accessRules: { repository: { view: ["members", "retired"], upload: ["members", "retired"] } },
+    };
+    for (const assigned of [["retired"], ["unknown"], ["everyone"], [""], [null], [17], "members", null]) {
+        const membership = { ...member, userGroups: assigned as Member["userGroups"] };
+        assert.equal(await getRepositoryAccess(viewer, circleId, access(explicit, membership)), null);
+        assert.equal(await canAccessRepository(viewer, circleId, read, access(explicit, membership)), false);
+    }
+    assert.equal(await canAccessRepository(viewer, circleId, read, access(explicit, { ...member, userGroups: [] })), true);
+    assert.equal(await canAccessRepository(viewer, circleId, { action: "upload" },
+        access(explicit, { ...member, userGroups: [] })), false);
+    assert.equal(await canAccessRepository(viewer, circleId, read,
+        access(explicit, { ...member, userGroups: ["retired", "members"] })), true);
 });
 
 test("document and flat category schemas enforce identifiers and lifecycle fields", () => {
@@ -211,8 +249,59 @@ test("moderators manage active documents and categories; only administrators rec
     }
 });
 
+test("Repository rules grant view, upload and catalog management independently after membership", async () => {
+    const customGroup = { handle: "editors", name: "Editors", title: "Editor", description: "", accessLevel: 400 };
+    const target: Circle = { ...circle, userGroups: [customGroup] };
+    const custom = { ...member, userGroups: ["editors"] };
+    const operations = [read, { action: "upload" }, { action: "manage-catalog" }] as const;
+    for (const [rules, expected] of [
+        [{ view: ["editors"], upload: [], manage_catalog: [] }, [true, false, false]],
+        [{ view: ["editors"], upload: ["editors"], manage_catalog: [] }, [true, true, false]],
+        [{ view: ["editors"], upload: [], manage_catalog: ["editors"] }, [true, false, true]],
+        [{ view: ["editors"], upload: ["editors"], manage_catalog: ["editors"] }, [true, true, true]],
+        [{ view: [], upload: ["editors"], manage_catalog: ["editors"] }, [false, false, false]],
+        [{ view: ["everyone"], upload: ["everyone"], manage_catalog: ["everyone"] }, [false, false, false]],
+    ] as const) {
+        target.accessRules = { repository: {
+            view: [...rules.view], upload: [...rules.upload], manage_catalog: [...rules.manage_catalog],
+        } };
+        for (const [index, operation] of operations.entries()) {
+            assert.equal(await canAccessRepository(viewer, circleId, operation, access(target, custom)), expected[index]);
+            assert.equal(await canAccessRepository(viewer, circleId, operation, access(target, null)), false);
+            assert.equal(await canAccessRepository(undefined, circleId, operation, access(target, custom)), false);
+            assert.equal(await canAccessRepository(viewer, circleId, operation,
+                access(target, { ...member, userGroups: ["admins"] })), true);
+        }
+        assert.equal(await canAccessRepository(viewer, circleId, { action: "manage-recycle-bin" }, access(target, custom)), false);
+        assert.equal(await canAccessRepository(viewer, circleId, { action: "storage-usage" }, access(target, custom)), false);
+    }
+
+    assert.equal(await getRepositoryAccess(viewer, circleId, access({
+        ...target,
+        userGroups: [],
+        accessRules: { repository: { view: ["editors"] } },
+    }, custom)), null);
+    delete target.accessRules;
+    assert.deepEqual(await getRepositoryAccess(viewer, circleId, access(target, custom)), {
+        canReview: false, canUpload: false, canManage: false, canRecycle: false,
+    });
+    assert.ok(await getRepositoryAccess(viewer, circleId, access(target, { ...member, userGroups: [] })));
+    const explicit = { ...target, accessRules: { repository: { upload: [], manage_catalog: [] } } };
+    const moderator = { ...member, userGroups: ["moderators"] };
+    assert.equal(await canAccessRepository(viewer, circleId, read, access(explicit, moderator)), true);
+    assert.equal(await canAccessRepository(viewer, circleId, { action: "upload" }, access(explicit, moderator)), false);
+    assert.equal(await canAccessRepository(viewer, circleId, { action: "edit", document }, access(explicit, moderator)), false);
+    const owner = { ...explicit, circleType: "user" as const, did: viewer, accessRules: { repository: { view: [] } } };
+    assert.deepEqual(await getRepositoryAccess(viewer, circleId, access(owner, null)), {
+        canReview: true, canUpload: true, canManage: true, canRecycle: true,
+    });
+});
+
 test("Secret Circle membership, module enablement, lifecycle and circle binding are mandatory", async () => {
-    const secret: Circle = { ...circle, visibility: "secret", accessRules: { repository: { view: ["everyone"] } } };
+    const secret: Circle = { ...circle, visibility: "secret" };
+    const forged = { ...secret, accessRules: { repository: { view: ["everyone"] } } };
+    assert.equal(await canAccessRepository(viewer, circleId, read, access(forged, member)), false);
+    assert.equal(await canAccessRepository(viewer, circleId, read, access(forged, null)), false);
     const platformAdmin = { ...access(secret, null), canEditAbout: async () => true, isSuperAdmin: true };
     assert.equal(await canAccessRepository(viewer, circleId, read, platformAdmin), false);
     assert.equal(await canAccessRepository(viewer, circleId, read, access(secret, member)), true);

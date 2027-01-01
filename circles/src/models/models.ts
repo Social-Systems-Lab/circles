@@ -563,6 +563,8 @@ export const circleSchema = z.object({
     userGroups: z.array(userGroupSchema).default([]).optional(),
     enabledModules: z.array(z.string()).default([]).optional(),
     accessRules: accessRulesSchema.optional(),
+    accessSettingsVersion: z.string().optional(),
+    retiredUserGroupHandles: z.array(z.string()).optional(),
     members: z.number().default(0).optional(),
     questionnaire: z.array(questionSchema).default([]).optional(),
     parentCircleId: z.string().optional(),
