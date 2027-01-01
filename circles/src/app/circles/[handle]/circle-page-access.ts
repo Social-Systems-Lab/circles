@@ -7,6 +7,7 @@ import { getCircleByHandle, isCirclePublished } from "@/lib/data/circle";
 import { canReadCircle } from "@/lib/data/circle-visibility-policy";
 import { features } from "@/lib/data/constants";
 import { getMember } from "@/lib/data/member";
+import { getRepositoryAccess, isRepositoryBackendEnabled } from "@/lib/data/repository-access";
 import { resolveCircleRouteAccess, type CircleRouteAccess } from "./circle-route-access";
 
 // Layout, metadata and page share the same decision during a single request.
@@ -19,6 +20,20 @@ export const getCirclePageAccess = cache((handle: string) =>
         canEditAbout: (viewerDid, circleId) => isAuthorized(viewerDid, circleId, features.settings.edit_about),
     }),
 );
+
+export const getCircleRepositoryAccess = cache(async (handle: string) => {
+    if (!isRepositoryBackendEnabled()) return null;
+    const access = await getCirclePageAccess(handle);
+    const circleId = access?.circle._id?.toString();
+    if (
+        !access?.viewerDid ||
+        !circleId ||
+        !Array.isArray(access.circle.enabledModules) ||
+        !access.circle.enabledModules.includes("repository")
+    ) return null;
+    const permissions = await getRepositoryAccess(access.viewerDid, circleId);
+    return permissions ? { circleId, permissions } : null;
+});
 
 export const getCircleSettingsAccess = cache(async (handle: string) => {
     const access = await getCirclePageAccess(handle);

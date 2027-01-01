@@ -20,6 +20,7 @@ export function UserGroupsSettingsForm({ circle }: UserGroupsSettingsFormProps):
     const { toast } = useToast();
     const router = useRouter();
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [version, setVersion] = useState(circle.accessSettingsVersion ?? null);
 
     const form = useForm({
         defaultValues: {
@@ -51,8 +52,9 @@ export function UserGroupsSettingsForm({ circle }: UserGroupsSettingsFormProps):
                 return;
             }
 
-            const result = await saveUserGroups(data);
+            const result = await saveUserGroups({ ...data, version });
             if (result.success) {
+                if (result.version) setVersion(result.version);
                 toast({
                     title: "Success",
                     description: "User groups updated successfully",

@@ -19,11 +19,16 @@ import { useMeetingOrigin } from "@/components/modules/events/use-event-join";
 import { planningPath } from "@/lib/event-meeting";
 
 interface PagesSettingsFormProps {
-    circle: Pick<Circle, "_id" | "enabledModules" | "circleType">;
+    circle: Pick<Circle, "enabledModules" | "circleType"> & { _id: string };
+    showRepository: boolean;
     planEvent?: boolean;
 }
 
-export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFormProps): React.ReactElement {
+export function PagesSettingsForm({
+    circle,
+    showRepository,
+    planEvent = false,
+}: PagesSettingsFormProps): React.ReactElement {
     const { toast } = useToast();
     const router = useRouter();
     const origin = useMeetingOrigin();
@@ -32,7 +37,9 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
 
     // Get all available modules from features
     const availableModules: ModuleInfo[] = modules.filter(
-        (module) => !hiddenPublicModuleHandles.includes(module.handle) && (!planEvent || module.handle === "events"),
+        ({ handle }) =>
+            (!planEvent || handle === "events") &&
+            (handle === "repository" ? showRepository : !hiddenPublicModuleHandles.includes(handle)),
     );
 
     const form = useForm({
@@ -53,18 +60,15 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
         form.setValue("enabledModules", updatedModules);
     };
 
-    const onSubmit = async (data: { _id: any; enabledModules: string[] }) => {
+    const onSubmit = async (data: { _id: string; enabledModules: string[] }) => {
         setIsSubmitting(true);
         try {
-            // Make sure general and settings are always included
-            if (!data.enabledModules.includes("general")) {
-                data.enabledModules.push("general");
-            }
-            if (!data.enabledModules.includes("settings")) {
-                data.enabledModules.push("settings");
-            }
-
-            const result = await savePages(data);
+            const changes = availableModules.flatMap(({ handle, readOnly }) => {
+                const enabled = data.enabledModules.includes(handle);
+                const wasEnabled = form.formState.defaultValues?.enabledModules?.includes(handle) ?? false;
+                return !readOnly && enabled !== wasEnabled ? [{ handle, enabled }] : [];
+            });
+            const result = await savePages({ circleId: data._id, changes, planEvent });
             if (result.success) {
                 toast({ title: "Success", description: "Modules settings updated successfully" });
                 let userData = await getUserPrivateAction();
@@ -72,6 +76,7 @@ export function PagesSettingsForm({ circle, planEvent = false }: PagesSettingsFo
                 if (planEvent && data.enabledModules.includes("events")) {
                     router.replace(planningPath(origin));
                 } else {
+                    form.reset(data);
                     router.refresh();
                 }
             } else {

@@ -43,8 +43,13 @@ mock.module("./db", () => ({
     Notifications: unusedCollection,
     ChatConversations: unusedCollection,
     ChatMessageDocs: unusedCollection,
+    ChatMessageFollowUps: unusedCollection,
     ChatReadStates: unusedCollection,
     ChatTopicReadStates: {},
+    ChatTopicDrafts: unusedCollection,
+    ChatTopicDraftTombstones: unusedCollection,
+    CanonicalDmClaims: unusedCollection,
+    ChatConversationPreferences: unusedCollection,
     MessageEmailReminders: unusedCollection,
     ExternalNotificationChannels: unusedCollection,
     PlatformBroadcastMessages: {},
@@ -54,6 +59,9 @@ mock.module("./db", () => ({
     PlatformSettingsCollection: {},
     PlatformAuditEvents: {},
     PrivateMediaCollection: {},
+    RepositoryDocuments: {},
+    RepositoryCategories: {},
+    RepositoryQuotas: {},
     getDb: async () => ({}),
     ensureRequiredChatIndexes: async () => undefined,
 }));
@@ -186,6 +194,10 @@ test("failed Secret creator membership removes the newly created Circle and gene
             calls.push({ operation: "getCircle", filter: requestedCircleId });
             return input({ _id: createdId, visibility: "secret" });
         },
+        beginRepositoryDeletion: async (id: string) => {
+            calls.push({ operation: "beginRepositoryDeletion", filter: id });
+            return { enter: async () => true, abandon: async () => {} };
+        },
         deleteCircleDocument: async (filter: { _id: ObjectId }) => {
             calls.push({ operation: "deleteCircleDocument", filter });
             return { deletedCount: 1 };
@@ -234,6 +246,7 @@ test("failed Secret creator membership removes the newly created Circle and gene
     assert.deepEqual(calls, [
         { operation: "findChatRooms", filter: { filter: { circleId }, options: { projection: { _id: 1 } } } },
         { operation: "getCircle", filter: circleId },
+        { operation: "beginRepositoryDeletion", filter: circleId },
         { operation: "deleteCircleDocument", filter: { _id: createdId } },
         { operation: "deleteMembers", filter: { circleId } },
         { operation: "deleteMembershipRequests", filter: { circleId } },

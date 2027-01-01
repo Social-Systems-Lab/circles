@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "stream";
 import {
+    ensureLegacyVerificationDeny,
     ensureVerifiedPrivateCopy,
     hasEffectiveAnonymousGetObjectDeny,
 } from "./verification-attachment-migration-helpers";
@@ -150,4 +151,89 @@ test("deny attributes scattered across unrelated statements are rejected", () =>
         ),
         false,
     );
+});
+
+const grant = { ...statement, Effect: "Allow", Resource: ["arn:aws:s3:::circles/*"] };
+const otherDeny = { ...statement, Action: ["s3:DeleteObject"] };
+const policy = (Statement: unknown) => JSON.stringify({ Version: "2012-10-17", Id: "keep", Statement });
+function policyClient(initial: string, readback?: string) {
+    let stored = initial;
+    let writes = 0;
+    let reads = 0;
+    return {
+        async getBucketPolicy(bucket: string) {
+            assert.equal(bucket, publicBucket);
+            reads++;
+            return writes ? (readback ?? stored) : stored;
+        },
+        async setBucketPolicy(bucket: string, raw: string) {
+            assert.equal(bucket, publicBucket);
+            stored = raw;
+            writes++;
+        },
+        state: () => ({ stored, reads, writes }),
+    };
+}
+
+for (const existing of [grant, [grant, otherDeny]]) {
+    test(
+        "migration retains public policy metadata and " +
+            (Array.isArray(existing) ? "all statements" : "a singleton statement"),
+        async () => {
+            const client = policyClient(policy(existing));
+            await ensureLegacyVerificationDeny(client, publicBucket);
+            const installed = JSON.parse(client.state().stored);
+            assert.equal(installed.Id, "keep");
+            assert.deepEqual(installed.Statement.slice(0, -1), [existing].flat());
+            assert.equal(client.state().reads, 2);
+            await ensureLegacyVerificationDeny(client, publicBucket);
+            assert.equal(client.state().writes, 1);
+        },
+    );
+}
+
+test("an existing singleton protective deny is left intact", async () => {
+    const client = policyClient(policy(statement));
+    await ensureLegacyVerificationDeny(client, publicBucket);
+    assert.equal(client.state().writes, 0);
+});
+
+test("malformed or missing statements never cause a replacement policy", async () => {
+    for (const initial of ["{", "{}", policy(null), policy([]), policy([grant, null]), policy({ Effect: "Deny" })]) {
+        const client = policyClient(initial);
+        await assert.rejects(ensureLegacyVerificationDeny(client, publicBucket));
+        assert.equal(client.state().writes, 0);
+    }
+});
+
+test("migration aborts on unreadable, incomplete, or unexpectedly changed installed policy", async () => {
+    for (const installed of [
+        "{",
+        policy([grant]),
+        policy([statement]),
+        policy([grant, otherDeny]),
+        policy([grant, statement, grant]),
+        JSON.stringify({ Version: "2012-10-17", Statement: [grant, statement] }),
+    ]) {
+        const client = policyClient(policy(grant), installed);
+        await assert.rejects(ensureLegacyVerificationDeny(client, publicBucket));
+        assert.equal(client.state().reads, 2);
+        assert.equal(client.state().writes, 1);
+    }
+});
+
+test("migration accepts only the intended added deny, including MinIO's canonical scalar forms", async () => {
+    const exact = { ...statement, Action: "s3:GetObject", Resource: requiredResources[0], Principal: { AWS: ["*"] } };
+    await ensureLegacyVerificationDeny(policyClient(policy(grant), policy([grant, exact])), publicBucket);
+    for (const change of [
+        { Action: ["s3:GetObject", "s3:PutObject"] },
+        { Resource: [requiredResources[0], "arn:aws:s3:::circles/*"] },
+        { Principal: { AWS: ["*", "other"] } },
+        { Principal: { AWS: "*", Service: "other" } },
+        { NotResource: "unexpected" },
+        { Condition: {} },
+    ]) {
+        const client = policyClient(policy(grant), policy([grant, { ...exact, ...change }]));
+        await assert.rejects(ensureLegacyVerificationDeny(client, publicBucket), /installed legacy/);
+    }
 });

@@ -5,7 +5,7 @@ import { ObjectId } from "mongodb";
 import type { Circle } from "@/models/models";
 
 test.skipIf(process.env.CIRCLE_ABOUT_INTEGRATION_TEST !== "1")(
-    "About content round-trips through MongoDB and protects newer edits",
+    "MongoDB protects newer edits to About content and module settings",
     async () => {
         assert.equal(process.env.NODE_ENV, "test");
         assert.notEqual(process.env.IS_BUILD, "true");
@@ -69,6 +69,21 @@ test.skipIf(process.env.CIRCLE_ABOUT_INTEGRATION_TEST !== "1")(
                 assert.equal(await getCircleAboutContent(id), "");
                 assert.equal((await getCircleById(id)).did, did);
             }
+
+            const modulesId = new ObjectId();
+            ids.push(modulesId);
+            const owner = "did:fixture:module-owner";
+            const initialModules = ["home", "settings", "repository"];
+            await Circles.insertOne({ _id: modulesId, circleType: "user", did: owner, enabledModules: initialModules } as Circle);
+            const outcomes = await Promise.allSettled([
+                updateCircle({ _id: modulesId.toHexString(), enabledModules: [...initialModules, "events"] }, owner,
+                    dependencies, { enabledModules: initialModules }),
+                updateCircle({ _id: modulesId.toHexString(), enabledModules: ["home", "settings"] }, owner,
+                    dependencies, { enabledModules: initialModules }),
+            ]);
+            assert.equal(outcomes.filter((outcome) => outcome.status === "fulfilled").length, 1);
+            const conflict = outcomes.find((outcome) => outcome.status === "rejected");
+            assert.match(conflict?.reason.message, /Reload the page/);
 
             // Some older records have a BSON null. The editor treats it like a missing value.
             const _id = new ObjectId();

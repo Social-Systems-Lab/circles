@@ -1,3 +1,4 @@
+import { accessRuleSelection, repositoryGroupsForMatrix } from "@/lib/data/repository-rules";
 import React, { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -558,69 +559,12 @@ export const DynamicAccessRulesGrid: React.FC<DynamicAccessRulesGridProps> = ({
     const { setValue, getValues } = useFormContext();
     const accessRules = useWatch({ control, name: "accessRules" });
 
-    // Initialize default access rules if they don't exist
-    useEffect(() => {
-        const currentAccessRules = getValues("accessRules") || {};
-        let hasChanges = false;
-
-        // For each module in features
-        for (const moduleHandle of Object.keys(features)) {
-            // Skip modules that aren't enabled
-            if (moduleHandle !== "general" && !enabledModules.includes(moduleHandle)) continue;
-
-            // Initialize module if it doesn't exist
-            if (!currentAccessRules[moduleHandle]) {
-                currentAccessRules[moduleHandle] = {};
-                hasChanges = true;
-            }
-
-            // Get module features
-            const moduleFeatures = features[moduleHandle as keyof typeof features];
-
-            // For each feature in the module
-            for (const featureHandle in moduleFeatures) {
-                // Skip if feature already has access rules
-                if (currentAccessRules[moduleHandle][featureHandle]) continue;
-
-                // Get feature
-                const feature = (moduleFeatures as any)[featureHandle];
-
-                // Initialize with default user groups
-                if (feature && feature.defaultUserGroups) {
-                    currentAccessRules[moduleHandle][featureHandle] = [...feature.defaultUserGroups];
-                    hasChanges = true;
-                }
-            }
-        }
-
-        // If we made changes, update the form
-        if (hasChanges) {
-            setValue("accessRules", { ...currentAccessRules });
-        }
-    }, [enabledModules, setValue, getValues]);
-
     const handleCellClick = (moduleHandle: string, featureHandle: string, userGroup: string) => {
-        const currentAccessRules = getValues("accessRules") || {};
-
-        // Initialize module if it doesn't exist
-        if (!currentAccessRules[moduleHandle]) {
-            currentAccessRules[moduleHandle] = {};
-        }
-
-        // Initialize feature if it doesn't exist
-        if (!currentAccessRules[moduleHandle][featureHandle]) {
-            currentAccessRules[moduleHandle][featureHandle] = [];
-        }
-
-        const userGroups = currentAccessRules[moduleHandle][featureHandle] || [];
-
-        // Toggle user group
-        const updatedUserGroups = userGroups.includes(userGroup)
-            ? userGroups.filter((ug: string) => ug !== userGroup)
-            : [...userGroups, userGroup];
-
-        // Update access rules
-        setValue(`accessRules.${moduleHandle}.${featureHandle}`, updatedUserGroups);
+        const selected = accessRuleSelection(moduleHandle, featureHandle, getValues("accessRules"), userGroups);
+        setValue(
+            `accessRules.${moduleHandle}.${featureHandle}`,
+            selected.includes(userGroup) ? selected.filter((group) => group !== userGroup) : [...selected, userGroup],
+        );
     };
 
     // Get feature name from module and feature handle
@@ -648,70 +592,117 @@ export const DynamicAccessRulesGrid: React.FC<DynamicAccessRulesGridProps> = ({
                 if (!moduleFeatures) return null;
 
                 // Get feature handles
+                const isRepository = moduleHandle === "repository";
+                const columns = isRepository
+                    ? repositoryGroupsForMatrix(userGroups)
+                    : [
+                          ...userGroups.filter(({ handle }) => handle !== "everyone"),
+                          { handle: "everyone", name: "Everyone" },
+                      ];
                 const featureHandles = Object.keys(moduleFeatures);
                 if (featureHandles.length === 0) return null;
 
                 return (
                     <div key={moduleHandle} className="rounded-md border">
                         <div className="border-b bg-muted/50 p-2 font-medium">{getModuleName(moduleHandle)}</div>
-                        <table className="w-full table-fixed border-collapse">
-                            <thead>
-                                <tr>
-                                    <th className="w-1/4 border-b p-2 text-left">Feature</th>
-                                    {userGroups.map((userGroup) => (
-                                        <th key={userGroup.handle} className="border-b p-2 text-center">
-                                            {userGroup.name}
-                                        </th>
-                                    ))}
-                                    <th className="border-b p-2 text-center">Everyone</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {featureHandles.map((featureHandle) => (
-                                    <tr key={featureHandle} className="border-t">
-                                        <td className="border-r p-2">{getFeatureName(moduleHandle, featureHandle)}</td>
-                                        {userGroups.map((userGroup) => (
-                                            <td
-                                                key={userGroup.handle}
-                                                className={cn("cursor-pointer p-2 text-center text-[#254d19]", {
-                                                    "bg-[#baf9c0]": accessRules?.[moduleHandle]?.[
-                                                        featureHandle
-                                                    ]?.includes(userGroup.handle),
-                                                })}
-                                                onClick={() =>
-                                                    handleCellClick(moduleHandle, featureHandle, userGroup.handle)
-                                                }
-                                            >
-                                                <div className="flex items-center justify-center">
-                                                    {accessRules?.[moduleHandle]?.[featureHandle]?.includes(
-                                                        userGroup.handle,
-                                                    ) ? (
-                                                        <FaCheck />
-                                                    ) : (
-                                                        ""
-                                                    )}
-                                                </div>
-                                            </td>
-                                        ))}
-                                        <td
-                                            className={cn("cursor-pointer p-2 text-center text-[#254d19]", {
-                                                "bg-[#baf9c0]":
-                                                    accessRules?.[moduleHandle]?.[featureHandle]?.includes("everyone"),
-                                            })}
-                                            onClick={() => handleCellClick(moduleHandle, featureHandle, "everyone")}
+                        {isRepository && (
+                            <p className="border-b px-2 py-1.5 text-sm text-muted-foreground">
+                                Upload and catalog access also require View and download.
+                            </p>
+                        )}
+                        <div
+                            role="region"
+                            aria-label={getModuleName(moduleHandle) + " access rules"}
+                            tabIndex={0}
+                            className="relative max-w-full overflow-x-auto"
+                        >
+                            <table
+                                className="w-full table-fixed border-separate border-spacing-0"
+                                style={{ minWidth: `${8 + 7 * columns.length}rem` }}
+                            >
+                                <thead>
+                                    <tr>
+                                        <th
+                                            scope="col"
+                                            className="sticky left-0 z-10 w-32 border-b bg-background p-2 text-left"
                                         >
-                                            <div className="flex items-center justify-center">
-                                                {accessRules?.[moduleHandle]?.[featureHandle]?.includes("everyone") ? (
-                                                    <FaCheck />
-                                                ) : (
-                                                    ""
-                                                )}
-                                            </div>
-                                        </td>
+                                            Feature
+                                        </th>
+                                        {columns.map((userGroup) => (
+                                            <th
+                                                key={userGroup.handle}
+                                                scope="col"
+                                                className="break-words border-b p-2 text-center"
+                                            >
+                                                {userGroup.name}
+                                            </th>
+                                        ))}
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
+                                </thead>
+                                <tbody>
+                                    {featureHandles.map((featureHandle) => {
+                                        const selected = accessRuleSelection(
+                                            moduleHandle,
+                                            featureHandle,
+                                            accessRules,
+                                            userGroups,
+                                        );
+                                        const featureName = getFeatureName(moduleHandle, featureHandle);
+                                        return (
+                                            <tr key={featureHandle}>
+                                                <th
+                                                    scope="row"
+                                                    className="sticky left-0 z-10 break-words border-r border-t bg-background p-2 text-left font-normal"
+                                                >
+                                                    {featureName}
+                                                </th>
+                                                {columns.map(({ handle, name }) => {
+                                                    const checked = selected.includes(handle);
+                                                    const locked = isRepository && handle === "admins";
+                                                    return (
+                                                        <td
+                                                            key={handle}
+                                                            className={cn("border-t p-0 text-center text-[#254d19]", {
+                                                                "bg-[#baf9c0]": checked,
+                                                            })}
+                                                        >
+                                                            <label
+                                                                className={cn(
+                                                                    "block",
+                                                                    locked ? "cursor-default" : "cursor-pointer",
+                                                                )}
+                                                            >
+                                                                <input
+                                                                    type="checkbox"
+                                                                    className="peer sr-only"
+                                                                    aria-label={featureName + " for " + name}
+                                                                    checked={checked}
+                                                                    disabled={locked}
+                                                                    onChange={() =>
+                                                                        handleCellClick(
+                                                                            moduleHandle,
+                                                                            featureHandle,
+                                                                            handle,
+                                                                        )
+                                                                    }
+                                                                />
+                                                                <span
+                                                                    aria-hidden="true"
+                                                                    className="flex min-h-9 items-center justify-center gap-1 p-2 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-ring"
+                                                                >
+                                                                    {checked && <FaCheck />}
+                                                                    {locked && <FaLock className="h-3 w-3" />}
+                                                                </span>
+                                                            </label>
+                                                        </td>
+                                                    );
+                                                })}
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 );
             })}

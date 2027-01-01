@@ -198,6 +198,8 @@ Use a disposable or replacement host with isolated storage, no production routes
      --mount "type=bind,src=$restore_root/minio,dst=/data" "$minio_image" server /data
    ```
 
+   Run the [read-only storage recovery check](PRIVATE_MEDIA_FOUNDATION.md#recovery) before connecting the app. Keep the recovered service isolated if a bucket is missing. Never provision empty buckets over a failed restore.
+
    Check that all buckets are available, that representative public and private objects match, and that anonymous access to private and verification objects is denied. Use the extracted `app-data` for the app's `/circles` volume and `user-data` for its separate `/circles/users` volume.
 6. Check that representative MongoDB DIDs resolve to their existing key files before testing login against the recorded application revision. Check a chat and a private attachment with a restored account. Investigate missing keys, messages or objects before a cutover. Keep recovered credentials and data restricted and remove rehearsal copies after verification.
 

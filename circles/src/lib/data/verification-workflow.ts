@@ -1,3 +1,4 @@
+import { REPOSITORY_PUBLICATION_BUSY, recoverCircleRepositoryPublication, repositoryPublicationIdle } from "./repository-publication";
 import { Circles, db } from "@/lib/data/db";
 import { isPlatformAdminAccount, platformAdminAccountFilter } from "@/lib/auth/superadmin";
 import { activateUserAccount } from "@/lib/data/account-lifecycle";
@@ -465,6 +466,20 @@ export async function addAdminVerificationMessage(params: {
     };
 }
 
+export async function setVerificationCirclePublishStatus(
+    circleId: string,
+    publishStatus: "published" | "draft",
+    circles = Circles,
+    recover = recoverCircleRepositoryPublication,
+) {
+    await recover(circleId);
+    const result = await circles.updateOne(
+        { _id: new ObjectId(circleId), ...repositoryPublicationIdle },
+        { $set: { publishStatus } },
+    );
+    if (!result.matchedCount) throw new Error(REPOSITORY_PUBLICATION_BUSY);
+}
+
 export async function approveVerificationRequest(params: { requestId: string; adminDid: string }): Promise<{
     request: VerificationRequest;
     applicant: UserPrivate;
@@ -501,10 +516,7 @@ export async function approveVerificationRequest(params: { requestId: string; ad
             throw new Error("Target circle not found.");
         }
 
-        await Circles.updateOne(
-            { _id: new ObjectId(request.targetCircleId) },
-            { $set: { publishStatus: "published" } },
-        );
+        await setVerificationCirclePublishStatus(request.targetCircleId, "published");
 
         targetCircle = {
             id: request.targetCircleId,
@@ -589,7 +601,7 @@ export async function rejectVerificationRequest(params: {
             throw new Error("Target circle not found.");
         }
 
-        await Circles.updateOne({ _id: new ObjectId(request.targetCircleId) }, { $set: { publishStatus: "draft" } });
+        await setVerificationCirclePublishStatus(request.targetCircleId, "draft");
 
         targetCircle = {
             id: request.targetCircleId,

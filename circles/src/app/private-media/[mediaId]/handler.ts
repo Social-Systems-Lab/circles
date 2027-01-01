@@ -13,6 +13,7 @@ type PrivateMediaRouteDependencies = {
     findRecord: (id: ObjectId) => Promise<PrivateMedia | null>;
     findCircle: (circleId: string) => Promise<Circle | null>;
     isMember: (userDid: string, circleId: string) => Promise<boolean>;
+    canReadRepositoryMedia?: Parameters<typeof canReadPrivateMediaRecord>[2]["canReadRepositoryMedia"];
     statObject: (record: PrivateMedia) => Promise<void>;
     getObject: (record: PrivateMedia) => Promise<Readable>;
 };
@@ -20,7 +21,7 @@ type PrivateMediaRouteDependencies = {
 const notFound = () =>
     new NextResponse("Not found", {
         status: 404,
-        headers: { "content-type": "text/plain;charset=UTF-8" },
+        headers: { "content-type": "text/plain;charset=UTF-8", "cache-control": "private, no-store" },
     });
 
 export const createPrivateMediaGetHandler = (dependencies: PrivateMediaRouteDependencies) =>
@@ -37,6 +38,7 @@ export const createPrivateMediaGetHandler = (dependencies: PrivateMediaRouteDepe
                     canReadPrivateMediaRecord(viewerDid, media, {
                         findCircle: dependencies.findCircle,
                         isMember: dependencies.isMember,
+                        canReadRepositoryMedia: dependencies.canReadRepositoryMedia,
                     }),
                 objectExists: async (media) => {
                     try {

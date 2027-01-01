@@ -18,7 +18,8 @@ export async function verifyMap({ open, click, shown, captures, media, checkHost
     );
     assert.ok(
         env.CIRCLES_MONGODB_DATABASE === uri.pathname.slice(1) &&
-            env.MINIO_BUCKET === "kamooni-meeting-test-profiles" &&
+            env.MINIO_BUCKET === "circles" &&
+            env.MINIO_PORT === "19084" &&
             env.VDB_ENABLED === "false",
     );
     env.NODE_ENV = "development";

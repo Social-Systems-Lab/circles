@@ -4,6 +4,12 @@ import fs from "fs-extra";
 import path from "path";
 import { randomUUID } from "crypto";
 import { Client as MinioClient } from "minio";
+import {
+    assertVerificationBucketPrivate,
+    publicBucketName as bucketName,
+    requireStorageBuckets,
+    verificationBucketName,
+} from "./bucket-privacy";
 
 const resolveMinioHost = () => {
     const configuredHost = process.env.MINIO_HOST || "127.0.0.1";
@@ -36,11 +42,8 @@ const minioClient = new MinioClient({
     secretKey: process.env.MINIO_ROOT_PASSWORD || "minioadmin",
 });
 
-// Match the storage proxy in the isolated local site. Other deployments retain
-// their existing bucket and policy. The site serves images through Next only.
-const meetingSite = process.env.NODE_ENV === "development" && process.env.KAMOONI_MAP_MEETING === "site";
-const bucketName = meetingSite ? process.env.MINIO_BUCKET || "kamooni-meeting-test" : "circles";
-export const verificationBucketName = process.env.MINIO_VERIFICATION_BUCKET || "circles-verification";
+export const publicMediaClient: Pick<MinioClient, "statObject" | "getObject" | "getPartialObject"> = minioClient;
+export { verificationBucketName };
 export const VERIFICATION_STORAGE_SCHEME = "verification-private://";
 
 export const isFile = (file: any) => {
@@ -49,38 +52,6 @@ export const isFile = (file: any) => {
 
 export const listBuckets = async () => {
     return minioClient.listBuckets();
-};
-
-const ensureBucketExists = async () => {
-    const exists = await minioClient.bucketExists(bucketName);
-    if (!exists) {
-        if (meetingSite) throw new Error("Missing local meeting storage. Restart the site to prepare it.");
-        await minioClient.makeBucket(bucketName);
-        const policy = {
-            Version: "2012-10-17",
-            Statement: [
-                {
-                    Effect: "Allow",
-                    Principal: "*",
-                    Action: ["s3:GetObject"],
-                    Resource: [`arn:aws:s3:::${bucketName}/*`],
-                },
-            ],
-        };
-        await minioClient.setBucketPolicy(bucketName, JSON.stringify(policy));
-    }
-};
-
-const ensureVerificationBucketExists = async () => {
-    const exists = await minioClient.bucketExists(verificationBucketName);
-    if (!exists) {
-        await minioClient.makeBucket(verificationBucketName);
-    }
-    try {
-        await minioClient.setBucketPolicy(verificationBucketName, "");
-    } catch (error: any) {
-        if (error?.code !== "NoSuchBucketPolicy" && error?.code !== "NoSuchPolicy") throw error;
-    }
 };
 
 const checkIfFileExists = async (circleId: string, fileName: string): Promise<boolean> => {
@@ -145,7 +116,9 @@ export const saveFile = async (
     }
     // --- End local override ---
 
-    await ensureBucketExists();
+    // Bucket provisioning and policy management belong to infrastructure.
+    requireStorageBuckets();
+    if (!(await minioClient.bucketExists(bucketName))) throw new Error("Public media bucket is missing");
     if (!overwrite) {
         let fileExists = await checkIfFileExists(circleId, fileName);
         if (fileExists) {
@@ -225,7 +198,7 @@ export const saveVerificationFile = async (file: File, requestId: string, messag
         await fs.ensureDir(path.dirname(filePath));
         await fs.writeFile(filePath, buffer);
     } else {
-        await ensureVerificationBucketExists();
+        await assertVerificationBucketPrivate(minioClient, verificationBucketName);
         await minioClient.putObject(verificationBucketName, objectName, buffer, buffer.length, {
             "Content-Type": contentType,
         });
@@ -254,6 +227,7 @@ export const getVerificationFile = async (
             return { stream: fs.createReadStream(filePath), contentType: "application/octet-stream" };
         }
 
+        await assertVerificationBucketPrivate(minioClient, verificationBucketName);
         const stat = await minioClient.statObject(verificationBucketName, objectName);
         return {
             stream: await minioClient.getObject(verificationBucketName, objectName),
@@ -265,6 +239,7 @@ export const getVerificationFile = async (
     const prefixIndex = locator.indexOf(legacyPrefix);
     const objectName = prefixIndex >= 0 ? locator.slice(prefixIndex + legacyPrefix.length) : "";
     if (!isLegacyVerificationObject(objectName)) throw new Error("Invalid verification attachment locator");
+    requireStorageBuckets();
     const stat = await minioClient.statObject(bucketName, objectName);
     return {
         stream: await minioClient.getObject(bucketName, objectName),
@@ -293,6 +268,7 @@ export const deleteFile = async (fileUrl: string): Promise<void> => {
             throw new Error(`Could not extract object name from URL: ${fileUrl}`);
         }
 
+        requireStorageBuckets();
         console.log(`Attempting to delete object: ${objectName} from bucket: ${bucketName}`);
         await minioClient.removeObject(bucketName, objectName);
         console.log(`Successfully deleted object: ${objectName}`);

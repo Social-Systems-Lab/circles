@@ -8,7 +8,7 @@ import { features } from "@/lib/data/constants";
 import { CircleTabs } from "@/components/layout/circle-tabs";
 import { getHumanityVerificationSummary } from "@/lib/data/proof-of-humanity";
 import { resolveCircleRouteMetadata } from "./circle-route-access";
-import { getCirclePageAccess } from "./circle-page-access";
+import { getCirclePageAccess, getCircleRepositoryAccess } from "./circle-page-access";
 import { getMember } from "@/lib/data/member";
 import { buildLayoutClientProps, buildVisibleCircleModuleHandles } from "@/lib/data/client-circle-dto";
 
@@ -47,6 +47,7 @@ export default async function RootLayout(props: Props) {
         userDid,
         viewerMembership?.userGroups ?? [],
         proofOfHumanitySummary,
+        Boolean(await getCircleRepositoryAccess(params.handle)),
     );
 
     return (

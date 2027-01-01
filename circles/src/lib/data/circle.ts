@@ -11,8 +11,18 @@ import {
     WithMetric,
 } from "@/models/models";
 import { getServerSettings } from "./server-settings";
-import { Circles, Members, MembershipRequests, Feeds, Posts, ChatRooms, ChatRoomMembers } from "./db";
+import {
+    Circles, Members, MembershipRequests, Feeds, Posts, ChatRooms, ChatRoomMembers,
+    RepositoryDocuments, RepositoryCategories, RepositoryQuotas, PrivateMediaCollection,
+} from "./db";
+import { beginRepositoryCircleDeletion } from "./repository-circle-deletion";
+import { createRepositoryQuotaStore } from "./repository-quota";
 import { ObjectId } from "mongodb";
+import {
+    REPOSITORY_PUBLICATION_BUSY,
+    recoverCircleRepositoryPublication,
+    repositoryPublicationIdle,
+} from "./repository-publication";
 import { getDefaultAccessRules, defaultUserGroups, getDefaultModules } from "./constants";
 import { getMetrics } from "../utils/metrics";
 import { upsertVbdCircles } from "./vdb";
@@ -82,6 +92,7 @@ export const SAFE_CIRCLE_PROJECTION = {
     userGroups: 1,
     enabledModules: 1,
     accessRules: 1,
+    accessSettingsVersion: 1,
     members: 1,
     questionnaire: 1,
     parentCircleId: 1,
@@ -632,6 +643,7 @@ export const getCircleByDid = async (did: string): Promise<Circle> => {
 export type UpdateCircleDependencies = {
     getCircleById: typeof getCircleById;
     assertCircleWritesAllowed: typeof assertCircleWritesAllowed;
+    recoverRepositoryPublication?: typeof recoverCircleRepositoryPublication;
     findCircleByHandle: (filter: Record<string, unknown>) => Promise<Circle | null>;
     updateCircleRecord: (
         filter: Record<string, unknown>,
@@ -645,6 +657,7 @@ export type UpdateCircleDependencies = {
 const getDefaultUpdateCircleDependencies = (): UpdateCircleDependencies => ({
     getCircleById,
     assertCircleWritesAllowed,
+    recoverRepositoryPublication: recoverCircleRepositoryPublication,
     findCircleByHandle: (filter) => Circles.findOne(filter),
     updateCircleRecord: (filter, update) => Circles.updateOne(filter, update),
     upsertVbdCircles,
@@ -662,7 +675,7 @@ export const updateCircle = async (
     circle: Partial<Circle>,
     authenticatedUserDid: string,
     dependencies: UpdateCircleDependencies = getDefaultUpdateCircleDependencies(),
-    expectedAboutContent?: string | null,
+    expected?: string | null | { enabledModules: string[] | null },
 ): Promise<void> => {
     const { _id, ...circleWithoutId } = circle;
     if (!_id) {
@@ -741,10 +754,25 @@ export const updateCircle = async (
 
     // Proceed with the update
     const updateFilter: Record<string, unknown> = { _id: new ObjectId(_id) };
+    const changesRepositoryAccess = Object.keys(circleWithoutId).some((key) =>
+        ["accessRules", "userGroups", "enabledModules", "publishStatus", "visibility", "moderationStatus", "createdBy"]
+            .includes(key.split(".")[0]),
+    );
+    if (changesRepositoryAccess) {
+        await dependencies.recoverRepositoryPublication?.(_id.toString());
+        Object.assign(updateFilter, repositoryPublicationIdle);
+    }
     if (existingCircle.circleType !== "user") {
         updateFilter.$or = [{ moderationStatus: "active" }, { moderationStatus: { $exists: false } }];
     }
-    if (expectedAboutContent !== undefined) {
+    const expectedModules = expected !== null && typeof expected === "object" ? expected : undefined;
+    const expectedAboutContent = typeof expected === "string" || expected === null ? expected : undefined;
+    if (expectedModules) {
+        // Keep the publication guard and the module snapshot check in the same write.
+        updateFilter.$expr = {
+            $eq: [{ $ifNull: ["$enabledModules", null] }, { $literal: expectedModules.enabledModules }],
+        };
+    } else if (expectedAboutContent !== undefined) {
         // Compare with the value loaded by the editor in the same operation that writes the update.
         updateFilter.$expr =
             expectedAboutContent === null
@@ -753,7 +781,9 @@ export const updateCircle = async (
     }
     let result = await dependencies.updateCircleRecord(updateFilter, { $set: circleWithoutId });
     if (result.matchedCount === 0) {
+        if (expectedModules) throw new Error("Module settings could not be saved. Reload the page and try again.");
         if (expectedAboutContent !== undefined) throw new CircleAboutContentConflictError();
+        if (changesRepositoryAccess) throw new Error(REPOSITORY_PUBLICATION_BUSY);
         // This should theoretically not happen due to the getCircleById check above, but keep for safety
         throw new Error("Circle not found during update operation");
     }
@@ -851,6 +881,7 @@ type DeleteManyFilter = Record<string, unknown>;
 
 export type DeleteCircleDependencies = {
     getCircle: (circleId: string) => Promise<Circle | null>;
+    beginRepositoryDeletion: typeof beginRepositoryDeletion;
     deleteCircleDocument: (filter: { _id: ObjectId }) => Promise<{ deletedCount: number }>;
     deleteMembers: (filter: DeleteManyFilter) => Promise<unknown>;
     deleteMembershipRequests: (filter: DeleteManyFilter) => Promise<unknown>;
@@ -861,8 +892,16 @@ export type DeleteCircleDependencies = {
     vectorCleanup?: Parameters<typeof deleteCircleAfterPublicVectorPurge>[2];
 };
 
+const beginRepositoryDeletion = (circleId: string) => beginRepositoryCircleDeletion(circleId, {
+    documents: RepositoryDocuments,
+    categories: RepositoryCategories,
+    media: PrivateMediaCollection,
+    quota: createRepositoryQuotaStore(RepositoryQuotas, RepositoryDocuments, PrivateMediaCollection),
+});
+
 const getDeleteCircleDependencies = (): DeleteCircleDependencies => ({
     getCircle: (circleId) => getCircleById(circleId),
+    beginRepositoryDeletion,
     deleteCircleDocument: (filter) => Circles.deleteOne(filter),
     deleteMembers: (filter) => Members.deleteMany(filter),
     deleteMembershipRequests: (filter) => MembershipRequests.deleteMany(filter),
@@ -888,14 +927,26 @@ export const deleteCircle = async (
         throw new Error("Circle not found");
     }
 
-    const result = await deleteCircleAfterPublicVectorPurge(
-        circleId,
-        () => dependencies.deleteCircleDocument({ _id: new ObjectId(circleId) }),
-        dependencies.vectorCleanup,
-    );
-
-    if (result.deletedCount === 0) {
-        throw new Error("Failed to delete circle");
+    const repositoryDeletion = await dependencies.beginRepositoryDeletion(circleId);
+    let deleteStarted = false;
+    try {
+        if (!(await repositoryDeletion.enter())) {
+            throw new Error("Circle deletion was cancelled or replaced before it started.");
+        }
+        const result = await deleteCircleAfterPublicVectorPurge(
+            circleId,
+            () => {
+                deleteStarted = true;
+                return dependencies.deleteCircleDocument({ _id: new ObjectId(circleId) });
+            },
+            dependencies.vectorCleanup,
+        );
+        if (result.deletedCount === 0) throw new Error("Failed to delete circle");
+    } catch (error) {
+        // Only acknowledge this worker's exit while it has issued no Circle deletion.
+        // Other started workers and uncertain Mongo outcomes keep upload admission closed.
+        if (!deleteStarted) await repositoryDeletion.abandon();
+        throw error;
     }
 
     // Delete all members of the circle

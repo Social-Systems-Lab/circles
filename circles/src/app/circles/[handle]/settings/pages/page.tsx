@@ -1,4 +1,7 @@
 import { PagesSettingsForm } from "@/components/forms/circle-settings/pages-settings-form";
+import { isAuthorized } from "@/lib/auth/auth";
+import { features } from "@/lib/data/constants";
+import { isRepositoryBackendEnabled } from "@/lib/data/repository-access";
 import { configuredMeetingOrigin } from "@/lib/event-meeting";
 import { getCircleSettingsAccess } from "../../circle-page-access";
 import { notFound } from "next/navigation";
@@ -11,8 +14,12 @@ type PageProps = {
 export default async function PagesSettingsPage(props: PageProps) {
     const { handle } = await props.params;
     const access = await getCircleSettingsAccess(handle);
-    if (!access) notFound();
+    if (!access?.circle._id || access.delegatedAboutEditor) notFound();
+    const circleId = access.circle._id.toString();
+    if (!(await isAuthorized(access.viewerDid, circleId, features.settings.view))) notFound();
     const { circle } = access;
+    const showRepository = isRepositoryBackendEnabled();
+    const enabledModules = circle.enabledModules?.filter((module) => showRepository || module !== "repository");
     const planEvent =
         !!configuredMeetingOrigin(process.env) &&
         (await props.searchParams).from === "meeting" &&
@@ -28,7 +35,8 @@ export default async function PagesSettingsPage(props: PageProps) {
                     : "Manage the modules that appear in the circle’s navigation menu. Enable or disable modules to control what functionality is available in your circle."}
             </p>
             <PagesSettingsForm
-                circle={{ _id: circle._id, enabledModules: circle.enabledModules, circleType: circle.circleType }}
+                circle={{ _id: circleId, enabledModules, circleType: circle.circleType }}
+                showRepository={showRepository}
                 planEvent={planEvent}
             />
         </div>

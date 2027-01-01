@@ -5,6 +5,7 @@ import { canReadCircle } from "@/lib/data/circle-visibility-policy";
 import { createAccessPostHandler } from "./handler";
 import { features } from "@/lib/data/constants";
 import { isModuleEnabled } from "@/lib/auth/client-auth";
+import { canAccessRepository } from "@/lib/data/repository-access";
 
 export const POST = createAccessPostHandler({
     authenticate: getAuthenticatedUserDid,
@@ -13,5 +14,6 @@ export const POST = createAccessPostHandler({
     getMember,
     isCirclePublished,
     isModuleEnabled,
+    canViewRepository: (viewerDid, circleId) => canAccessRepository(viewerDid, circleId, { action: "list" }),
     canEditAbout: (viewerDid, circleId) => isAuthorized(viewerDid, circleId, features.settings.edit_about),
 });
