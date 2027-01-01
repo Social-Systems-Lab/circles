@@ -277,6 +277,19 @@ test("visible tabs preserve enabled-module and viewer-group behavior without ser
     assert.deepEqual(buildVisibleCircleModuleHandles(circle, ["admins"]), ["home", "settings"]);
 });
 
+test("the Repository tab requires per-circle opt-in and verified server access", () => {
+    for (const type of ["user", "circle", "project"] as const) {
+        const circle: Circle = { ...makeCircle(type === "user" ? "user" : "circle"), circleType: type };
+        circle.accessRules = { repository: { view: ["everyone"] } };
+        assert.equal(buildVisibleCircleModuleHandles(circle, ["admins"], true).includes("repository"), false);
+        circle.enabledModules = [...(circle.enabledModules ?? []), "repository"];
+        for (const groups of [[], ["members"], ["admins"]]) {
+            assert.equal(buildVisibleCircleModuleHandles(circle, groups).includes("repository"), false);
+        }
+        assert.equal(buildVisibleCircleModuleHandles(circle, [], true).includes("repository"), true);
+    }
+});
+
 test("founding badge is derived for the profile subject only", () => {
     const founder = makeCircle("user");
     founder.isFoundingMember = true;

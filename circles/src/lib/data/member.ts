@@ -9,6 +9,7 @@ import { SAFE_CIRCLE_PROJECTION } from "./circle";
 import { addChatRoomMember, getChatRoomByHandle, removeChatRoomMember } from "./chat";
 import { upsertFollowState } from "./relationships";
 import { assertCircleWritesAllowed } from "./circle-lifecycle-policy";
+import { clearStaleRepositoryMemberPublication, REPOSITORY_PUBLICATION_BUSY } from "./repository-publication";
 export {
     getMemberDirectoryForViewer,
     getMemberDirectoryManagement,
@@ -212,8 +213,12 @@ export const removeMember = async (userDid: string, circleId: string): Promise<b
         throw new Error("User can't leave their own circle");
     }
 
-    let result = await Members.deleteOne({ userDid: userDid, circleId: circleId });
+    await clearStaleRepositoryMemberPublication(Circles, Members, circleId, userDid);
+    const result = await Members.deleteOne({ userDid, circleId, repositoryPublishing: { $exists: false } });
     if (result.deletedCount === 0) {
+        if (await Members.findOne({ userDid, circleId, repositoryPublishing: { $exists: true } })) {
+            throw new Error(REPOSITORY_PUBLICATION_BUSY);
+        }
         throw new Error("User is not a member of this circle");
     }
 
@@ -248,7 +253,12 @@ export const updateMemberUserGroups = async (
         ...existingMember,
         userGroups: newGroups,
     };
-    await Members.updateOne({ userDid: userDid, circleId: circleId }, { $set: updatedMember });
+    await clearStaleRepositoryMemberPublication(Circles, Members, circleId, userDid);
+    const result = await Members.updateOne(
+        { userDid, circleId, repositoryPublishing: { $exists: false } },
+        { $set: { userGroups: newGroups } },
+    );
+    if (!result.matchedCount) throw new Error(REPOSITORY_PUBLICATION_BUSY);
     return updatedMember;
 };
 

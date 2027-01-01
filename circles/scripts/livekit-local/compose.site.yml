@@ -9,16 +9,23 @@ services:
       - "127.0.0.1:27027:27017"
     volumes:
       - database:/data/db
-  minio:
+  minio-site: &fixture-minio
     image: minio/minio
     command: server /data
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USERNAME:?missing storage user}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?missing storage password}
     ports:
-      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:19083:9000"
     volumes:
-      - media:/data
+      - meeting-site-media:/data
+  minio-site-test:
+    <<: *fixture-minio
+    ports:
+      - "127.0.0.1:19084:9000"
+    volumes:
+      - meeting-test-media:/data
 volumes:
   database:
-  media:
+  meeting-site-media:
+  meeting-test-media:

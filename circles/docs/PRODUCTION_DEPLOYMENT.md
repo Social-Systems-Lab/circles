@@ -24,6 +24,10 @@ Do not use ad-hoc `docker compose build` or `docker compose up` commands for nor
 
 Production deployment requires an approved release from `origin/main` after successful local checks and staging integration/browser validation. Production Compose hard-selects Postmark and builds an image with an immutable production role marker; runtime email validation rejects Mailpit for that image. Mailpit services and staging transport configuration must not be present in production Compose. The required `Production Isolation / production-isolation` check and the deployment script enforce these contracts.
 
+## Storage prerequisites
+
+Follow [operator bucket provisioning and recovery](PRIVATE_MEDIA_FOUNDATION.md) before first use or restoration. Provisioning is separate from deployment. Verify that the active NGINX configuration forwards storage requests to the guarded application routes. An existing proxy that still points directly at MinIO bypasses these checks.
+
 ## Registration-mode boundary
 
 An ordinary production deployment remains in legacy registration mode. The default production Compose

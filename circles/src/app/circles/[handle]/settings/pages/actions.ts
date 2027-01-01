@@ -1,76 +1,87 @@
 "use server";
 
 import { getCircleById, getCirclePath, updateCircle } from "@/lib/data/circle";
-import { Circle, FormSubmitResponse } from "@/models/models";
+import type { FormSubmitResponse } from "@/models/models";
 import { revalidatePath } from "next/cache";
 import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
-import { features, modules } from "@/lib/data/constants";
+import { features, hiddenPublicModuleHandles, modules } from "@/lib/data/constants";
 import { isSuperAdminDid } from "@/lib/auth/superadmin";
 import { inspectInputBounds } from "@/lib/security/bounded-input";
+import { isRepositoryBackendEnabled } from "@/lib/data/repository-access";
+import { configuredMeetingOrigin } from "@/lib/event-meeting";
+import { z } from "zod";
 
-export async function savePages(values: { _id: any; enabledModules: string[] }): Promise<FormSubmitResponse> {
-    if (inspectInputBounds(values) || !Array.isArray(values.enabledModules) || values.enabledModules.length > 100) {
-        return { success: false, message: "Invalid input: too many enabled modules" };
-    }
+const pagesUpdate = z.strictObject({
+    circleId: z.string().regex(/^[0-9a-f]{24}$/i),
+    changes: z.array(z.strictObject({ handle: z.string(), enabled: z.boolean() })).max(100),
+    planEvent: z.boolean(),
+});
 
-    let circle: Partial<Circle> = {
-        _id: values._id,
-        enabledModules: values.enabledModules,
-    };
+export async function savePages(values: z.input<typeof pagesUpdate>): Promise<FormSubmitResponse> {
+    if (inspectInputBounds(values)) return { success: false, message: "Invalid module settings" };
+    const parsed = pagesUpdate.safeParse(values);
+    if (!parsed.success) return { success: false, message: "Invalid module settings" };
+    const { circleId, changes, planEvent } = parsed.data;
 
-    // check if user is authorized to edit circle settings
     const userDid = await getAuthenticatedUserDid();
-    if (!userDid) {
-        return { success: false, message: "You need to be logged in to edit circle settings" };
-    }
+    if (!userDid) return { success: false, message: "You need to be logged in to edit circle settings" };
 
-    let authorized = await isAuthorized(userDid, circle._id ?? "", features.settings.edit_pages);
     try {
-        if (!authorized) {
+        if (!(await isAuthorized(userDid, circleId, features.settings.edit_pages))) {
             return { success: false, message: "You are not authorized to edit circle settings" };
         }
+        const circle = await getCircleById(circleId);
+        if (!circle) throw new Error("Circle not found");
 
-        // make sure the circle exists
-        let existingCircle = await getCircleById(values._id);
-        if (!existingCircle) {
-            throw new Error("Circle not found");
-        }
-        const fundingWasEnabled = existingCircle.enabledModules?.includes("funding") ?? false;
-        const fundingWillBeEnabled = values.enabledModules.includes("funding");
-
-        if (fundingWillBeEnabled && existingCircle.circleType !== "circle") {
-            return { success: false, message: "Funding Needs can only be enabled on circles in this MVP." };
-        }
-
-        if (fundingWasEnabled !== fundingWillBeEnabled && !(await isSuperAdminDid(userDid))) {
-            return { success: false, message: "Only Super Admins can enable or disable Funding Needs." };
+        const requested = new Map(changes.map(({ handle, enabled }) => [handle, enabled]));
+        if (requested.size !== changes.length) throw new Error("Invalid module settings");
+        const enabledModules = new Set(circle.enabledModules ?? []);
+        if (planEvent &&
+            (!configuredMeetingOrigin(process.env) || circle.circleType !== "user" || circle.did !== userDid ||
+                changes.some(({ handle, enabled }) => handle !== "events" || !enabled) ||
+                (!requested.has("events") && !enabledModules.has("events")))) {
+            throw new Error("Event planning is unavailable");
         }
 
-        // go through all modules and see which should be enabled
-        let enabledModules = modules.filter((module) => {
-            if (module.readOnly) {
-                return true;
+        const showRepository = isRepositoryBackendEnabled();
+        for (const { handle, enabled } of changes) {
+            const definition = modules.find((item) => item.handle === handle);
+            if (!definition || definition.readOnly ||
+                (handle === "repository" ? !showRepository : hiddenPublicModuleHandles.includes(handle))) {
+                throw new Error("This module cannot be changed");
             }
+            if (handle === "funding") {
+                if (enabled && circle.circleType !== "circle") {
+                    throw new Error("Funding Needs can only be enabled on circles in this MVP.");
+                }
+                if (!(await isSuperAdminDid(userDid))) {
+                    throw new Error("Only Super Admins can enable or disable Funding Needs.");
+                }
+            }
+            if (enabled) enabledModules.add(handle);
+            else enabledModules.delete(handle);
+        }
 
-            return circle.enabledModules?.includes(module.handle);
-        });
+        if (changes.length > 0) {
+            for (const definition of modules) {
+                if (definition.readOnly) enabledModules.add(definition.handle);
+            }
+            await updateCircle(
+                { _id: circleId, enabledModules: [...enabledModules] },
+                userDid,
+                undefined,
+                { enabledModules: circle.enabledModules ?? null },
+            );
+        }
 
-        circle.enabledModules = enabledModules.map((module) => module.handle);
-
-        // update the circle
-        await updateCircle(circle, userDid);
-
-        // clear page cache
-        let circlePath = await getCirclePath(circle);
-        revalidatePath(`${circlePath}`);
+        const circlePath = await getCirclePath(circle);
+        revalidatePath(circlePath);
         revalidatePath(`${circlePath}settings/pages`);
-
         return { success: true, message: "Circle modules saved successfully" };
     } catch (error) {
-        if (error instanceof Error) {
-            return { success: false, message: error.message };
-        } else {
-            return { success: false, message: "Failed to save circle modules. " + JSON.stringify(error) };
-        }
+        return {
+            success: false,
+            message: error instanceof Error ? error.message : "Failed to save circle modules.",
+        };
     }
 }

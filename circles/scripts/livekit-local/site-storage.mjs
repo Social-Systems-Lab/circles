@@ -8,7 +8,9 @@ import { parseEnv } from "node:util";
 export async function configureSiteStorage() {
     const env = process.env;
     const test = env.CIRCLES_URL === "http://localhost:3214";
-    const bucket = test ? "kamooni-meeting-test-profiles" : "kamooni-meeting-test";
+    const service = test ? "minio-site-test" : "minio-site";
+    const port = test ? 19084 : 19083;
+    const buckets = ["circles", "circles-private", "circles-verification"];
     if (
         env.NODE_ENV !== "development" ||
         env.KAMOONI_MAP_MEETING !== "site" ||
@@ -16,18 +18,18 @@ export async function configureSiteStorage() {
         env.CIRCLES_MONGODB_DATABASE !==
             (test ? "circles_stage1a_test_meetings_profiles" : "circles_stage1a_test_meetings") ||
         env.MINIO_HOST !== "127.0.0.1" ||
-        env.MINIO_PORT !== "9000" ||
-        env.MINIO_BUCKET !== bucket ||
+        env.MINIO_PORT !== String(port) ||
+        env.MINIO_BUCKET !== buckets[0] ||
         env.LOCAL_FS_STORAGE === "true"
     )
         throw Error("Unexpected local meeting storage configuration");
 
     const id = execFileSync(
         "docker",
-        ["ps", "-q", "--filter", "label=com.docker.compose.service=minio", "--filter", "publish=9000"],
+        ["ps", "-q", "--filter", "label=com.docker.compose.service=" + service],
         { encoding: "utf8", windowsHide: true },
     ).trim();
-    if (!/^[a-f0-9]{12,64}$/.test(id)) throw Error("Expected one local Compose MinIO service on port 9000");
+    if (!/^[a-f0-9]{12,64}$/.test(id)) throw Error("Expected one dedicated local meeting MinIO service");
     const [container] = JSON.parse(
         execFileSync("docker", ["inspect", id], {
             encoding: "utf8",
@@ -38,7 +40,7 @@ export async function configureSiteStorage() {
     const ports = container.NetworkSettings.Ports["9000/tcp"];
     if (
         !container.State.Running ||
-        container.Config.Labels["com.docker.compose.service"] !== "minio" ||
+        container.Config.Labels["com.docker.compose.service"] !== service ||
         ports?.length !== 1 ||
         ports[0].HostIp !== env.MINIO_HOST ||
         ports[0].HostPort !== env.MINIO_PORT
@@ -57,16 +59,23 @@ export async function configureSiteStorage() {
         throw Error("Local MinIO and development configuration do not match");
 
     const { Client } = createRequire(process.cwd() + "/package.json")("minio");
-    const client = new Client({ endPoint: "127.0.0.1", port: 9000, useSSL: false, accessKey, secretKey });
+    const client = new Client({ endPoint: "127.0.0.1", port, useSSL: false, accessKey, secretKey });
     try {
-        if (!(await client.bucketExists(bucket))) await client.makeBucket(bucket);
+        for (const bucket of buckets) {
+            if (await client.bucketExists(bucket)) continue;
+            try {
+                await client.makeBucket(bucket);
+            } catch (error) {
+                if (error?.code !== "BucketAlreadyOwnedByYou") throw error;
+            }
+        }
     } catch {
         throw Error("Could not prepare local meeting storage");
     }
 
     env.MINIO_ROOT_USERNAME = accessKey;
     env.MINIO_ROOT_PASSWORD = secretKey;
-    env.MINIO_PRIVATE_BUCKET = bucket + "-private";
-    env.MINIO_VERIFICATION_BUCKET = bucket + "-verification";
+    env.MINIO_PRIVATE_BUCKET = buckets[1];
+    env.MINIO_VERIFICATION_BUCKET = buckets[2];
     return client;
 }

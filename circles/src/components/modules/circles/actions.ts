@@ -5,7 +5,11 @@ import { getServerSettings } from "@/lib/data/server-settings";
 import { FormSubmitResponse } from "@/models/models";
 import { revalidatePath } from "next/cache";
 import { getAuthenticatedUserDid, isAuthorized } from "@/lib/auth/auth";
-import { Feeds, Members, Posts } from "@/lib/data/db";
+import { Feeds, Members, Posts, PrivateMediaCollection, RepositoryCategories, RepositoryDocuments, RepositoryQuotas } from "@/lib/data/db";
+import { createRepositoryQuotaStore } from "@/lib/data/repository-quota";
+import { clearRepositoryCategoriesForDeletion } from "@/lib/data/repository-category-cleanup";
+import { repositoryIdSchema } from "@/models/repository";
+import { isSuperAdminDid } from "@/lib/auth/superadmin";
 import { features } from "@/lib/data/constants";
 import { buildClientCircleDto } from "@/lib/data/client-circle-dto";
 
@@ -68,6 +72,13 @@ export async function getCircleDeletionStatsAction(circleId: string) {
     }
 }
 
+async function isDefaultCircle(circleId: string) {
+    const settings = await getServerSettings();
+    const id = circleId.toLowerCase();
+    return settings.defaultCircleId?.toString().toLowerCase() === id ||
+        (await getDefaultCircle(settings))._id?.toString().toLowerCase() === id;
+}
+
 // This is a separate action for deleting a circle
 export async function deleteCircleAction(circleId: string, confirmationName: string): Promise<FormSubmitResponse> {
     try {
@@ -90,10 +101,7 @@ export async function deleteCircleAction(circleId: string, confirmationName: str
         }
 
         // Check if this is the default circle (which shouldn't be deletable)
-        const serverSettings = await getServerSettings();
-        const defaultCircle = await getDefaultCircle(serverSettings);
-
-        if (defaultCircle._id === circleId) {
+        if (await isDefaultCircle(circleId)) {
             return {
                 success: false,
                 message: "Cannot delete the default circle",
@@ -135,5 +143,63 @@ export async function deleteCircleAction(circleId: string, confirmationName: str
             success: false,
             message: error instanceof Error ? error.message : "An unknown error occurred",
         };
+    }
+}
+
+export async function manageRepositoryDeletionAction(
+    circleId: string,
+    confirmationName: string,
+    operation: "clear-categories" | "resume-uploads",
+): Promise<FormSubmitResponse> {
+    if (
+        !repositoryIdSchema.safeParse(circleId).success ||
+        (operation !== "clear-categories" && operation !== "resume-uploads")
+    ) {
+        return { success: false, message: "Invalid Repository maintenance request." };
+    }
+    try {
+        const actor = await getAuthenticatedUserDid();
+        if (
+            !actor ||
+            (!(await isSuperAdminDid(actor)) && !(await isAuthorized(actor, circleId, features.communities.delete)))
+        ) {
+            return { success: false, message: "You are not authorized to manage Repository deletion for this Circle." };
+        }
+        const circle = await getCircleById(circleId);
+        if (!circle || typeof circle.name !== "string" || confirmationName !== circle.name) {
+            return { success: false, message: "The confirmation name does not match the Circle name." };
+        }
+
+        const quota = createRepositoryQuotaStore(RepositoryQuotas, RepositoryDocuments, PrivateMediaCollection);
+        if (operation === "resume-uploads") {
+            if (!(await quota.resumeCircleUploads(circleId))) {
+                return {
+                    success: false,
+                    message:
+                        "A Circle deletion worker may still be running or its outcome is uncertain. Uploads remain closed.",
+                };
+            }
+            return { success: true, message: "Repository upload admission is open." };
+        }
+
+        if (await isDefaultCircle(circleId)) {
+            return { success: false, message: "Cannot clear Repository categories on the default Circle." };
+        }
+
+        const remaining = await clearRepositoryCategoriesForDeletion(circleId, {
+            categories: RepositoryCategories,
+            documents: RepositoryDocuments,
+            quota,
+        });
+        revalidatePath(`/circles/${circle.handle}/repository`);
+        return {
+            success: true,
+            message: remaining
+                ? "Cleared a batch of categories. Repeat to clear the remaining categories."
+                : "Repository categories cleared. Affected files are now Uncategorised.",
+        };
+    } catch (error) {
+        console.error("Repository deletion maintenance failed:", error);
+        return { success: false, message: "Repository maintenance could not be completed. Please retry." };
     }
 }

@@ -155,18 +155,50 @@ async function main() {
         "active content is never served inline",
     );
 
+    for (const resourceType of [
+        "circle",
+        "post",
+        "task",
+        "goal",
+        "issue",
+        "proposal",
+        "event",
+        "funding",
+        "chat-message",
+    ] as const) {
+        for (const [contentType, disposition] of [
+            ["application/pdf", "attachment"],
+            ["image/png", "inline"],
+        ] as const) {
+            const headers = getPrivateMediaResponseHeaders({
+                ...record,
+                resourceType,
+                contentType,
+                originalName: "O'Reilly copy",
+            });
+            assert.deepEqual(
+                headers,
+                {
+                    "Content-Type": contentType,
+                    "Content-Length": "3",
+                    "Content-Disposition": disposition + "; filename*=UTF-8''O'Reilly%20copy",
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+                resourceType,
+            );
+        }
+    }
+
     const originalPrivateBucket = process.env.MINIO_PRIVATE_BUCKET;
     const originalPublicBucket = process.env.MINIO_BUCKET;
     try {
         process.env.MINIO_PRIVATE_BUCKET = "same-bucket";
         process.env.MINIO_BUCKET = "same-bucket";
-        await assert.rejects(
-            ensurePrivateMediaBucketExists({} as never),
-            /must be different from the public media bucket/,
-        );
+        await assert.rejects(ensurePrivateMediaBucketExists({} as never), /separate buckets/);
 
         process.env.MINIO_PRIVATE_BUCKET = "private-test";
-        process.env.MINIO_BUCKET = "public-test";
+        process.env.MINIO_BUCKET = "circles";
         const publicPolicy = JSON.stringify({
             Version: "2012-10-17",
             Statement: [{ Effect: "Allow", Principal: { AWS: ["*"] }, Action: ["s3:GetObject"] }],
@@ -174,7 +206,6 @@ async function main() {
         await assert.rejects(
             ensurePrivateMediaBucketExists({
                 bucketExists: async () => true,
-                makeBucket: async () => undefined,
                 getBucketPolicy: async () => publicPolicy,
             } as never),
             /must not allow anonymous object reads/,
@@ -182,33 +213,22 @@ async function main() {
 
         await ensurePrivateMediaBucketExists({
             bucketExists: async () => true,
-            makeBucket: async () => undefined,
             getBucketPolicy: async () => {
                 throw { code: "NoSuchBucketPolicy" };
             },
         } as never);
 
-        let bucketCreated = false;
-        let policyApplied = false;
-        await ensurePrivateMediaBucketExists({
-            bucketExists: async () => false,
-            makeBucket: async () => {
-                bucketCreated = true;
-            },
-            getBucketPolicy: async () => {
-                throw { code: "NoSuchBucketPolicy" };
-            },
-            setBucketPolicy: async () => {
-                policyApplied = true;
-            },
-        } as never);
-        assert.equal(bucketCreated, true, "missing private bucket is created");
-        assert.equal(policyApplied, false, "new private bucket never receives a public policy");
+        await assert.rejects(
+            ensurePrivateMediaBucketExists({
+                bucketExists: async () => false,
+                getBucketPolicy: async () => assert.fail("missing buckets must not be accessed"),
+            }),
+            /Private media bucket is missing/,
+        );
 
         await assert.rejects(
             ensurePrivateMediaBucketExists({
                 bucketExists: async () => true,
-                makeBucket: async () => undefined,
                 getBucketPolicy: async () => {
                     throw new Error("policy service unavailable");
                 },

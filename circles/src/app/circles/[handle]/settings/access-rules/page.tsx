@@ -16,7 +16,7 @@ export default async function AccessRulesSettingsPage(props: PageProps) {
     }
 
     return (
-        <div className="container py-6">
+        <div className="container min-w-0 py-6">
             <h1 className="mb-6 text-2xl font-bold">Access Rules Settings</h1>
             <p className="mb-6 text-muted-foreground">
                 Manage who can access different features in your circle. Assign permissions to user groups to control

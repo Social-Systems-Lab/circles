@@ -400,10 +400,12 @@ export const hasCompletedWelcomeOnboarding = (circle: Circle): boolean => {
 const usesPendingRegistrationOnboarding = (circle: Circle): boolean =>
     circle.metadata?.onboardingFlow === "pending-registration-v1";
 
-export const buildVisibleCircleModuleHandles = (circle: Circle, viewerGroups: string[]): string[] => {
+export const buildVisibleCircleModuleHandles = (circle: Circle, viewerGroups: string[], canViewRepository = false): string[] => {
     const enabledModules = circle.enabledModules ?? [];
     return modules.flatMap((module) => {
-        if (!enabledModules.includes(module.handle) || hiddenPublicModuleHandles.includes(module.handle)) return [];
+        if (!enabledModules.includes(module.handle)) return [];
+        if (module.handle === "repository") return canViewRepository ? [module.handle] : [];
+        if (hiddenPublicModuleHandles.includes(module.handle)) return [];
         const accessModuleHandle = module.handle === "shifts" ? "tasks" : module.handle;
         const allowedGroups =
             circle.accessRules?.[accessModuleHandle]?.view ??
@@ -421,6 +423,7 @@ export const buildLayoutClientProps = (
     viewerDid: string | undefined,
     viewerGroups: string[],
     proofOfHumanitySummary?: HumanityVerificationSummary | null,
+    canViewRepository = false,
 ) => {
     const isProfileSubject = circle.circleType === "user" && Boolean(viewerDid) && viewerDid === circle.did;
     return {
@@ -438,7 +441,7 @@ export const buildLayoutClientProps = (
         },
         circleTabs: {
             handle: circle.handle,
-            visibleModuleHandles: buildVisibleCircleModuleHandles(circle, viewerGroups),
+            visibleModuleHandles: buildVisibleCircleModuleHandles(circle, viewerGroups, canViewRepository),
         },
     };
 };

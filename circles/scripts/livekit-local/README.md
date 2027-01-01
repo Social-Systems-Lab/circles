@@ -72,7 +72,7 @@ npm ci --no-audit --no-fund
 node verify-setup.mjs
 ```
 
-**Endast för en ny, separat utvecklingskopia utan miljöfiler** kan följande skapa lokala slumpade lösenord och starta MongoDB och MinIO. Portarna 27027 och 9000 måste vara lediga. Behåll de genererade Git-ignorerade filerna circles/.env och circles/.env.local tillsammans med Docker-volymerna. Dela aldrig nycklar eller miljöfiler. Skriptet vägrar skriva över befintliga filer.
+**Endast för en ny, separat utvecklingskopia utan miljöfiler** kan följande skapa lokala slumpade lösenord och starta MongoDB och MinIO. Portarna 27027, 19083 och 19084 måste vara lediga. Behåll de genererade Git-ignorerade filerna circles/.env och circles/.env.local tillsammans med Docker-volymerna. Dela aldrig nycklar eller miljöfiler. Skriptet vägrar skriva över befintliga filer.
 
 ```powershell
 $env:MAPBOX_API_KEY = Read-Host "Publik Mapbox-nyckel"
@@ -80,7 +80,13 @@ node init-site.mjs
 docker compose --env-file ../../.env -p kamooni-meeting -f compose.site.yml up -d
 ```
 
-**Befintlig utvecklingsmiljö** kan återanvända lokala tjänster. Hoppa då över föregående block. I circles/.env.local behövs MONGODB_URI med värd 127.0.0.1 på port 27027 och korrekt authSource samt MAPBOX_API_KEY. I circles/.env måste MINIO_ROOT_USERNAME och MINIO_ROOT_PASSWORD matcha den körande Compose-tjänsten minio som bara får exponera port 9000 på 127.0.0.1. Starten hittar tjänsten via Compose-etikett och port oberoende av projektnamn. Den kontrollerar nycklarna innan MinIO används. De läses in i serverprocessen och sparas inte i appkopian.
+**Befintlig utvecklingsmiljö** kan återanvända den lokala MongoDB-tjänsten. I `circles/.env.local` behövs `MONGODB_URI` med värd `127.0.0.1:27027` och korrekt `authSource` samt `MAPBOX_API_KEY`. Starta de separata MinIO-tjänsterna från katalogen `circles/scripts/livekit-local`:
+
+```powershell
+docker compose --env-file ../../.env -p kamooni-meeting -f compose.site.yml up -d minio-site minio-site-test
+```
+
+Tjänsterna använder det lokala MinIO-kontot från `circles/.env`. Båda använder behållaren `circles` med varsin volym, samt separata privata och verifieringsbehållare. Utvecklingssajten använder `127.0.0.1:19083` och webbläsartestet `127.0.0.1:19084`. Tidigare lokala medievolymer lämnas kvar. För en redan förberedd sajt, sätt `MINIO_BUCKET=circles` och rätt `MINIO_PORT` i sajtens egen `.env.local`. Behåll databasinställningen och sessionsnycklarna.
 
 Kör följande med tjänsterna igång. Första installationen behöver nätverk för paket och Docker-avbildningar. En ny databas innehåller inga konton. Använd gästläget eller ordinarie lokal kontoprovisionering för att logga in.
 
@@ -97,7 +103,7 @@ Kör kommandona från circles/scripts/livekit-local. Starta Docker Desktop och s
 - Efter kodändringar, lämna först mötet och kör `.\Update-Site.ps1`. Lägg till `-Offline` om alla paket finns i Bun-cachen. Skriptet avbryter om rummet är aktivt, behåller miljöfilen och uppdaterar filer utan att radera gamla filer. Ladda sedan om mötessidan.
 - Stoppa sajten med `.\Meeting.ps1 -Site -Stop` när mötet är avslutat.
 
-Port 3213 kör en separat kopia av circles i kamooni-local/livekit/site/circles med egen Next-cache och egna sessionsnycklar. LiveKit använder portarna 7910 och 7911. MongoDB-databasen heter circles_stage1a_test_meetings. Profilbilder skrivs till kamooni-meeting-test och läses genom appens /storage. MinIO-behållaren skapas utan publik läspolicy. Andra Kamooni-miljöer behåller sin vanliga konfiguration. Dela hela scripts/livekit-local inklusive paketlåset och motsvarande ändringar i src tillsammans. Inkludera aldrig node_modules, kamooni-local eller miljöfiler.
+Port 3213 kör en separat kopia av circles i kamooni-local/livekit/site/circles med egen Next-cache och egna sessionsnycklar. LiveKit använder portarna 7910 och 7911. MongoDB-databasen heter circles_stage1a_test_meetings. Profilbilder skrivs till den separata MinIO-tjänstens behållare circles och läses genom appens /storage. MinIO-behållarna skapas utan publik läspolicy. Andra Kamooni-miljöer behåller sin vanliga konfiguration. Dela hela scripts/livekit-local inklusive paketlåset och motsvarande ändringar i src tillsammans. Inkludera aldrig node_modules, kamooni-local eller miljöfiler.
 
 ## Isolerat webbläsartest
 
